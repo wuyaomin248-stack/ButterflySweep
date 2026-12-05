@@ -1,0 +1,73 @@
+# 捉蝶 Mod · ButterflySweep
+
+基于 **Cabbird 1.2.0 公开 C ABI** 的普通蝶清场、目标追踪与多点巡回插件，当前版本 **0.5.4**。适用于 Windows x64；宿主需要兼容正在运行的游戏客户端。
+
+[下载安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/latest) · [完整使用说明](ButterflySweep/README.md) · [许可证](LICENSE)
+
+## 功能
+
+- 识别小浮蝶、浮蝶、幻蝶、小夜蝠、夜蝠、影蝠六种目标，显示距离、普通/特殊状态及位置标记。
+- 清理一轮或持续清理普通目标；默认 **F8** 开始/停止，支持自定义快捷键。
+- 发现闪光、异色、星彩或其他特殊参数时整批停止清理，特殊状态未知时也不提交。
+- 保存同一地图内最多 **32 个点位**，支持录入当前位置、删除、排序、单轮巡回与循环巡回。
+- 每点到达确认后独立加载、完整停留；玩家或实体快照短暂空窗时暂停，恢复后继续。
+- 将路线导出为 **JSON 与 CSV**，保留地图、点位顺序、XYZ 精度和停留/加载时间。
+
+这里的“清场”使用普通目标死亡接口；不等于自动捕获。UID 变化不证明刷新或重抽闪光，实际刷新周期与收益尚未确认。
+
+## 下载与安装
+
+打开 [Releases](https://github.com/wuyaomin248-stack/ButterflySweep/releases)，下载 `ButterflySweep-0.5.4-with-route.zip`。GitHub 自动生成的 “Source code” 文件是源码，不是安装包。
+
+1. 在 Cabbird 中停用旧版 ButterflySweep，或正常退出游戏。
+2. 解压安装包，将 `plugins/ButterflySweep/` 合并到自己的 Cabbird 资源目录中的 `plugins/ButterflySweep/`。
+3. 需要示例路线时，再合并包内 `config/`。它包含地图 **100** 的 **15 个点**，每点停留 **5 秒**、加载 **5 秒**；替换同名配置前备份自己的路线。不需要示例路线就只复制 `plugins/`。
+4. 启用插件。加载设置不会自动开始清理或巡回。
+5. 要组合使用清场与巡回，先开启“持续清理”，再开启“开始循环”；F8 或“停止”结束自动动作。巡回期间如需手动移动，先停止巡回。
+
+新录入路线的默认时间为每点停留 **60 秒**、加载 **3 秒**；示例路线使用上面的 5 秒/5 秒配置。
+
+安装包同时附带完整对应源码 `source-0.5.4.zip`、AGPL 许可证、安装说明和文件校验值。发布页另提供独立源码包及 `SHA256SUMS.txt`。
+
+在 PowerShell 中校验下载的安装包：
+
+```powershell
+Get-FileHash .\ButterflySweep-0.5.4-with-route.zip -Algorithm SHA256
+```
+
+0.5.4 安装包 SHA256：
+
+```text
+7f533e193ea1f1e9602d840150dc24ba64a7bf1845fce75eac956381f9697c08
+```
+
+## 分享路线
+
+在路线时间设置下面点击“导出坐标”，再点“打开导出目录”。每次生成同名 JSON 和 CSV，目录为宿主提供的插件状态目录下的 `exports/`。
+
+分享 JSON 即可。接收方停用插件后，备份原路线，将 JSON 改名为 `config-route-settings.json`，放入自己的 `config/plugins/local.butterfly-sweep/`，再启用插件。CSV 用于查看和整理，不作为导入文件。
+
+## 从源码构建
+
+仓库保存发布包的对应源码，以及 Cabbird `v1.2.0` 的 28 份公开 SDK 头文件。构建不需要游戏文件。
+
+准备 Windows x64、Python 3.11+、MinGW-w64 GCC，并确保 `python` 和 `gcc` 在 `PATH` 中：
+
+```powershell
+git clone https://github.com/wuyaomin248-stack/ButterflySweep.git
+Set-Location ButterflySweep
+python -m pip install pefile
+python ButterflySweep/build.py
+```
+
+产物在 `ButterflySweep/out/ButterflySweep/`。构建会执行严格编译、策略与巡回状态测试、真实 DLL 公开 ABI 测试、热键/停止交错/设置争锁/快照恢复/坐标导出回归，以及 PE、107 条本地化消息和服务能力检查；默认不安装、不连接游戏。
+
+`ButterflySweep/.temp/` 中已纳入版本管理的 C/H/Python 文件是现有构建使用的离线测试输入，应与源码一起保留。生成的可执行文件、DLL、测试数据和日志不提交。
+
+## 验证范围
+
+0.5.4 已通过离线回归及本地宿主加载核对。完整实机循环收益、特殊个体保护正例、导出按钮及打开目录的界面操作仍需分别验收；离线测试通过不代表这些实机项目已经通过。
+
+## 许可与来源
+
+插件采用 **AGPL-3.0-only**，见 [LICENSE](LICENSE)。SDK 来源为 [CabbirdAP/Cabbird 的 v1.2.0 标签](https://github.com/CabbirdAP/Cabbird/tree/v1.2.0)，说明见 [NOTICE.md](NOTICE.md)。

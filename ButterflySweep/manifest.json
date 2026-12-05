@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 2,
+  "id": "local.butterfly-sweep",
+  "name": "Butterfly Sweep",
+  "description": "Tracks six verified species and visits up to 32 same-map points in order with independent loading and full stays at every point",
+  "author": "Local",
+  "license": "AGPL-3.0-only",
+  "version": "0.5.4",
+  "entry": "plugin.dll",
+  "api": {
+    "major": 1,
+    "minMinor": 0,
+    "maxMinor": 0
+  },
+  "games": [
+    "ap"
+  ],
+  "builds": [
+    "ap-*"
+  ],
+  "loadPhase": "game-ready",
+  "services": [
+    {
+      "id": "cabbird.core",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.ui",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.window",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.localization",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.unity.player",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.unity.entities",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.unity.il2cpp",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.config",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.json",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.scheduler",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.storage",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.plugin-state",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.unity.overlay",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.unity.player-teleport",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.input",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.unity.player-motion",
+      "minVersion": 1
+    }
+  ],
+  "capabilities": [
+    "ui",
+    "ui-window",
+    "memory-read",
+    "unity-player-snapshot",
+    "unity-entities",
+    "unity-il2cpp",
+    "configuration",
+    "storage",
+    "json",
+    "scheduler",
+    "unity-overlay",
+    "unity-player-teleport",
+    "unity-player-motion",
+    "input"
+  ]
+}

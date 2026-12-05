@@ -1,0 +1,128 @@
+"""Build the public-C-ABI plugin with an existing MinGW toolchain; no game process access."""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+import shutil
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from verify_package import verify
+
+ROOT = Path(__file__).resolve().parent
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--sdk', type=Path, default=ROOT.parent / 'Cabbird-1.2.0' / 'include')
+    parser.add_argument('--deploy', type=Path, help='Copy the verified package to this new plugin directory')
+    args = parser.parse_args()
+    compiler = shutil.which('gcc')
+    if not compiler:
+        raise SystemExit('gcc is required; use the installed MinGW toolchain')
+    if not (args.sdk / 'cabbird/sdk/cabbird_sdk.h').is_file():
+        raise SystemExit('Pass --sdk with the Cabbird 1.2.0 public include directory')
+    sources = [ROOT / name for name in ('plugin.c', 'tests/test_policy.c', 'tests/test_plugin.c',
+               '.temp/test_roundtrip.c', '.temp/test_hotkeys.c', '.temp/test_roundtrip_stop.c',
+               '.temp/test_tracking_settings_queue.c', '.temp/test_route_arrival_clock.c', '.temp/test_route_player_wait.c',
+               '.temp/test_route_motion.c', '.temp/test_route_scan_wait.c', '.temp/test_route_export.c')]
+    inputs = {ROOT / name for name in ('build.py', 'verify_package.py', 'manifest.json', 'targets.json', 'README.md', '.temp/verify_route_export.py')}
+    inputs.update((ROOT / 'locales').glob('*.json'))
+    for source in sources:
+        dependencies = subprocess.run([compiler, '-std=c11', '-M', '-MT', 'input', '-I', args.sdk.as_posix(),
+                                       source.as_posix()], check=True, capture_output=True, text=True).stdout
+        inputs.update(Path(name).resolve() for name in shlex.split(dependencies.partition(':')[2].replace('\\\n', ' ')))
+    before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(inputs)}
+    out = ROOT / 'out' / 'ButterflySweep'
+    out.mkdir(parents=True, exist_ok=True)
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                    '-Werror=implicit-function-declaration', '-I', str(args.sdk),
+                    '-shared', '-nostartfiles', '-Wl,--entry,0,--no-insert-timestamp',
+                    '-static-libgcc', str(ROOT / 'plugin.c'), '-o', str(out / 'plugin.dll'),
+                    '-lkernel32', '-lmsvcrt', '-luser32'], check=True)
+    compiled_sha = hashlib.sha256((out / 'plugin.dll').read_bytes()).hexdigest()
+    test = ROOT / 'out' / 'test_policy.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                    str(ROOT / 'tests/test_policy.c'), '-o', str(test)], check=True)
+    subprocess.run([str(test)], check=True)
+    roundtrip_test = ROOT / '.temp' / 'test_roundtrip.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                    str(ROOT / '.temp/test_roundtrip.c'), '-o', str(roundtrip_test)], check=True)
+    subprocess.run([str(roundtrip_test)], check=True)
+    integration = ROOT / 'out' / 'test_plugin.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
+                    '-I', str(args.sdk), str(ROOT / 'tests/test_plugin.c'),
+                    '-o', str(integration), '-lkernel32'], check=True)
+    subprocess.run([str(integration), str(out / 'plugin.dll')], check=True)
+    hotkey_test = ROOT / '.temp' / 'test_hotkeys.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
+                    '-I', str(args.sdk), str(ROOT / '.temp/test_hotkeys.c'),
+                    '-o', str(hotkey_test), '-lkernel32'], check=True)
+    subprocess.run([str(hotkey_test), str(out / 'plugin.dll')], check=True)
+    stop_test = ROOT / '.temp/test_roundtrip_stop.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
+                    '-I', str(args.sdk), str(ROOT / '.temp/test_roundtrip_stop.c'),
+                    '-o', str(stop_test), '-lkernel32'], check=True)
+    subprocess.run([str(stop_test), str(out / 'plugin.dll')], check=True)
+    arrival_test = ROOT / '.temp/test_route_arrival_clock.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
+                    '-I', str(args.sdk), str(ROOT / '.temp/test_route_arrival_clock.c'),
+                    '-o', str(arrival_test), '-lkernel32'], check=True)
+    subprocess.run([str(arrival_test), str(out / 'plugin.dll')], check=True)
+    player_wait_test = ROOT / '.temp/test_route_player_wait.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
+                    '-I', str(args.sdk), str(ROOT / '.temp/test_route_player_wait.c'),
+                    '-o', str(player_wait_test), '-lkernel32'], check=True)
+    subprocess.run([str(player_wait_test), str(out / 'plugin.dll')], check=True)
+    motion_test = ROOT / '.temp/test_route_motion.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
+                    '-I', str(args.sdk), str(ROOT / '.temp/test_route_motion.c'),
+                    '-o', str(motion_test), '-lkernel32'], check=True)
+    subprocess.run([str(motion_test), str(out / 'plugin.dll')], check=True)
+    scan_wait_test = ROOT / '.temp/test_route_scan_wait.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
+                    '-I', str(args.sdk), str(ROOT / '.temp/test_route_scan_wait.c'),
+                    '-o', str(scan_wait_test), '-lkernel32'], check=True)
+    subprocess.run([str(scan_wait_test), str(out / 'plugin.dll')], check=True)
+    queue_test = ROOT / '.temp/test_tracking_settings_queue.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                    '-I', str(args.sdk), str(ROOT / '.temp/test_tracking_settings_queue.c'),
+                    '-o', str(queue_test), '-lkernel32', '-luser32'], check=True)
+    subprocess.run([str(queue_test)], check=True)
+    export_test = ROOT / '.temp/test_route_export.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
+                    '-I', str(args.sdk), str(ROOT / '.temp/test_route_export.c'),
+                    '-o', str(export_test), '-lkernel32'], check=True)
+    subprocess.run([str(export_test), str(out / 'plugin.dll'), str(ROOT / '.temp')], check=True)
+    subprocess.run([sys.executable, str(ROOT / '.temp/verify_route_export.py'), str(ROOT / '.temp')], check=True)
+    shutil.copy2(ROOT / 'manifest.json', out / 'manifest.json')
+    shutil.copytree(ROOT / 'locales', out / 'locales', dirs_exist_ok=True)
+    binary = out / 'plugin.dll'
+    checks = verify(out, ROOT)
+    after = {name: hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in before}
+    changed = [name for name in before if before[name] != after[name]]
+    if changed:
+        raise SystemExit('Build inputs changed during verification; rebuild required: ' + ', '.join(changed))
+    if hashlib.sha256(binary.read_bytes()).hexdigest() != compiled_sha:
+        raise SystemExit('DLL changed during verification; rebuild required')
+    print(json.dumps({'package': str(out), 'dll_sha256': compiled_sha,
+                      'dll_bytes': binary.stat().st_size, 'policy_tests': 'passed', 'route_state_tests': 'passed',
+                      'public_abi_scenarios': 'passed', 'hotkey_abi_scenarios': 'passed',
+                      'stop_interleaving': 'passed', 'settings_contention': 'passed', 'arrival_clock': 'passed', 'transient_player_wait': 'passed', 'route_motion_hold': 'passed', 'transient_scan_wait': 'passed', 'route_export': 'passed',
+                      'build_input_count': len(before), 'build_inputs_unchanged': True,
+                      'source_sha256': {Path(name).relative_to(ROOT).as_posix(): digest for name, digest in before.items()
+                                        if Path(name).is_relative_to(ROOT)}, 'package_checks': checks}, indent=2))
+    if args.deploy:
+        if args.deploy.name != 'ButterflySweep' or args.deploy.resolve() in (ROOT.resolve(), ROOT.parent.resolve()):
+            raise SystemExit('Deployment must name the ButterflySweep plugin package directory')
+        existing = args.deploy / 'manifest.json'
+        if existing.exists() and json.loads(existing.read_text(encoding='utf-8'))['id'] != 'local.butterfly-sweep':
+            raise SystemExit('The deployment destination belongs to another plugin')
+        if args.deploy.exists() and any(args.deploy.iterdir()) and not existing.exists():
+            raise SystemExit('The deployment destination is not an existing ButterflySweep package')
+        shutil.copytree(out, args.deploy, dirs_exist_ok=True)
+        verify(args.deploy, ROOT)
+        print('Installed package:', args.deploy)
+
+if __name__ == '__main__':
+    main()

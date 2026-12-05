@@ -1,0 +1,49 @@
+{
+  "clientGameAssemblySha256": "a625cf90abcad5a75afeeb940b976923d0bf50210e66ee568a82f613e0d48ad4",
+  "source": "Current game PID12752, TDPetTable + TDEnemyTable read-only runtime query",
+  "note": "speciesId is a broad category, not an evolution family; whitelist follows exact verified names and base-pet mapping",
+  "targets": [
+    {
+      "configId": 310014,
+      "petId": 500043,
+      "name": "小浮蝶",
+      "family": 1,
+      "sourceLine": 49428
+    },
+    {
+      "configId": 310015,
+      "petId": 500044,
+      "name": "浮蝶",
+      "family": 1,
+      "sourceLine": 49429
+    },
+    {
+      "configId": 310016,
+      "petId": 500045,
+      "name": "幻蝶",
+      "family": 1,
+      "sourceLine": 49430
+    },
+    {
+      "configId": 310857,
+      "petId": 500573,
+      "name": "小夜蝠",
+      "family": 2,
+      "sourceLine": 49588
+    },
+    {
+      "configId": 310858,
+      "petId": 500574,
+      "name": "夜蝠",
+      "family": 2,
+      "sourceLine": 49589
+    },
+    {
+      "configId": 310859,
+      "petId": 500575,
+      "name": "影蝠",
+      "family": 2,
+      "sourceLine": 49590
+    }
+  ]
+}

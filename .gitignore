@@ -1,0 +1,23 @@
+# Build products and Python caches
+/ButterflySweep/out/
+__pycache__/
+*.py[cod]
+*.exe
+*.dll
+*.o
+*.obj
+*.log
+
+# Generated data from the existing offline fixtures
+/ButterflySweep/.temp/*.json
+/ButterflySweep/.temp/*.csv
+/ButterflySweep/.temp/*.txt
+/ButterflySweep/.temp/*.png
+
+# Local credentials and editor state
+.env
+.env.*
+*.pem
+*.key
+.vscode/
+.idea/

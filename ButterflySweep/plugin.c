@@ -1,0 +1,1781 @@
+/* Public C ABI consumer; no game offsets, native patches, hooks or static TLS. */
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define __USE_MINGW_ANSI_STDIO 0
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include <locale.h>
+#include "cabbird/sdk/cabbird_sdk.h"
+#include "sweep_policy.h"
+#include "roundtrip.h"
+
+#define NS "Lens.Gameplay.Modules.BigWorld"
+#define UNIT_NS "Lens.Gameplay.Modules.Azur"
+#define CONFIG_ID "sweep-settings"
+#define RT_CONFIG_ID "route-settings"
+#define RT_LEGACY_CONFIG_ID "roundtrip-settings"
+#define RT_NS "Azur.Gameplay.World.Service"
+#define RT_MAP_NS "Azur.Gameplay.World.Service.Map"
+#define COUNT_OF(x) (sizeof(x)/sizeof((x)[0]))
+#define OK(s) ((s).code == CABBIRD_STATUS_V1_OK)
+
+typedef CabbirdIl2CppObjectV1 Object;
+typedef CabbirdIl2CppClassV1 Class;
+typedef CabbirdFieldInfoV1 Field;
+typedef CabbirdMethodInfoV1 Method;
+
+typedef struct Settings { uint32_t interval_ms, batch; double radius; int show_targets, special_only; uint32_t hotkey; } Settings;
+#define TRACK_LIMIT 64u
+#define TRACK_LIST_LIMIT 6u
+#define TRACK_REFRESH_MS 100u
+#define TRACK_MAX_AGE_MS 500u
+typedef struct Marker {
+    double position[3], distance2;
+    uint32_t protection, color;
+    char label[320], list[448];
+} Marker;
+typedef struct Tracking {
+    uint64_t sampled_ms, revision_ms;
+    size_t count;
+    Marker markers[TRACK_LIMIT];
+    char heading[160];
+} Tracking;
+typedef struct TrackingWords {
+    char ordinary[48], special[48], flash[48], colorful[48];
+    char label[96], list[128], heading[128];
+} TrackingWords;
+typedef struct Species { uint32_t config; unsigned ordinary, special; char name[160]; } Species;
+typedef struct Seen {
+    SweepRow row;
+    ULONGLONG requested_at;
+    unsigned requested, local_confirmed, sync_confirmed, timed_out;
+} Seen;
+typedef struct Model {
+    int state, mode;
+    size_t rows, ordinary, protected_count, species_count;
+    uint32_t source_count, monster_count, nearby_count, read_failures;
+    double protected_position[3];
+    uint64_t observed, requested, local_dead, sync_dead, unconfirmed;
+    uint64_t scans, finished_ms;
+    uint32_t managed_calls, pending;
+    double scan_ms, average_ms, max_ms;
+    Species species[SWEEP_TARGET_COUNT];
+    char detail[256];
+    RTState roundtrip;
+    RTCompare comparison;
+    int32_t map_id;
+    int comparison_ready;
+} Model;
+enum { ST_IDLE, ST_READY, ST_EMPTY, ST_SPECIAL, ST_INCOMPLETE, ST_BINDING, ST_PLAYER,
+       ST_TIMEOUT, ST_CAPACITY, ST_CHANGED, ST_ERROR, ST_SOURCE_EMPTY, ST_NO_NEARBY, ST_UNSUPPORTED };
+enum { CMD_NONE, CMD_SCAN, CMD_ONCE, CMD_CONTINUOUS, CMD_STOP, CMD_RESET, CMD_TOGGLE, CMD_RT_ADD, CMD_RT_ONCE, CMD_RT_LOOP,
+       CMD_RT_DELETE=100, CMD_RT_UP=CMD_RT_DELETE+RT_POINT_LIMIT, CMD_RT_DOWN=CMD_RT_UP+RT_POINT_LIMIT };
+enum { F_CONFIG, F_ID, F_INDEX, F_VERSION, F_UNIT, F_SPECIAL, F_PARAM, F_COLORFUL,
+       F_ACTIVE, F_DELETE, F_WORLD, F_UNIT_UID, F_SERVER_UID, F_HANDLE_ENTITY, F_ENTITY_DATA,
+       F_RT_SERVICE, F_RT_MAP, F_RT_LOCAL, F_RT_MAP_ID, F_COUNT };
+enum { M_GET, M_KILL, M_ALIVE, M_SYNC_DEAD, M_FLASH, M_DEAD, M_COUNT };
+
+typedef struct Context {
+    const CabbirdCoreServiceV1 *core;
+    const CabbirdUiServiceV1 *ui;
+    const CabbirdWindowServiceV1 *windows;
+    const CabbirdInputServiceV1 *input;
+    const CabbirdUnityPlayerServiceV1 *player;
+    const CabbirdUnityPlayerTeleportServiceV1 *teleport;
+    const CabbirdUnityPlayerMotionServiceV1 *motion;
+    CabbirdGenerationHandleV1 rt_hold;
+    const CabbirdUnityEntitiesServiceV1 *entities;
+    const CabbirdUnityOverlayServiceV1 *overlay;
+    const CabbirdIl2CppServiceV1 *runtime;
+    const CabbirdConfigServiceV1 *config;
+    const CabbirdStorageServiceV1 *storage;
+    const CabbirdPluginStateServiceV1 *plugin_state;
+    const CabbirdJsonServiceV1 *json;
+    const CabbirdSchedulerServiceV1 *scheduler;
+    const CabbirdLocalizationServiceV1 *localization;
+    CabbirdGenerationHandleV1 window, schema, rt_schema, save_task, subscription;
+    CabbirdGenerationHandleV1 hotkey;
+    CabbirdInputSnapshotV1 capture_input;
+    volatile LONG capturing_hotkey;
+    int hotkey_error;
+    SRWLOCK lock;
+    Settings settings;
+    RTSettings rt_settings, pending_rt_settings;
+    RTSettings export_settings;
+    volatile LONG export_pending; /* 1: export snapshot, 2: open directory; Worker consumes. */
+    int export_result;
+    uint32_t export_count;
+    char export_name[96];
+    RTState roundtrip;
+    RTCompare rt_comparison;
+    uint64_t rt_settings_revision, rt_saved_revision, rt_next_poll;
+    uint64_t scan_revision, scan_revision_ms;
+    int scan_complete;
+    int rt_settings_pending, rt_resume_continuous;
+    int32_t rt_current_map;
+    RTHistory rt_history[RT_POINT_LIMIT];
+    uint64_t rt_after[RT_UID_LIMIT];
+    size_t rt_after_count;
+    int rt_after_complete, rt_comparison_ready;
+    /* Render-owned pending edit; Lifecycle may drain it after Render is stopped. */
+    Settings pending_settings;
+    int settings_pending;
+    SweepCatalog catalog;
+    Tracking tracking, tracking_work;
+    TrackingWords tracking_words;
+    uint64_t tracking_revision, tracking_revision_ms, next_tracking;
+    uint64_t settings_revision, saved_revision;
+    int save_error;
+    volatile LONG started, command, stop_epoch, save_pending;
+    volatile LONG64 heartbeat_ms, scan_started_ms, completed_ms, game_ticks;
+    LARGE_INTEGER timer_frequency;
+    uint32_t managed_calls;
+    Model published, game;
+    char last_scan[512];
+    Field *fields[F_COUNT];
+    const Method *methods[M_COUNT];
+    Class *monster_class, *unit_class, *base_class;
+    Class *rt_scene_class, *rt_map_class, *rt_local_class;
+    int bound, normal_special, rt_map_ready;
+    uint64_t profile_samples;double profile_total_ms,profile_max_ms;
+    Field *monster_type;
+    uint64_t world_epoch, player_address;
+    Settings active_settings;
+    int mode;
+    ULONGLONG next_scan;
+    SweepRow rows[SWEEP_MAX_ROWS];
+    size_t row_count;
+    Seen seen[SWEEP_MAX_SEEN];
+    size_t seen_count;
+    SweepRow baseline[SWEEP_MAX_ROWS];
+    size_t baseline_count;
+    int baseline_started;
+    char error[256];
+} Context;
+
+/* Stop may be posted after update consumed this frame's command. */
+static int action_cancelled(Context *c,LONG epoch) {
+    return InterlockedCompareExchange(&c->stop_epoch,0,0)!=epoch ||
+        !InterlockedCompareExchange(&c->started,0,0) ||
+        InterlockedCompareExchange(&c->command,0,0)==CMD_STOP;
+}
+
+static CabbirdStringViewV1 sv(const char *s) { CabbirdStringViewV1 v={s,strlen(s)}; return v; }
+static CabbirdStatusV1 status(uint32_t n, const char *s) {
+    CabbirdStatusV1 r={n,0,{NULL,0}}; if(s)r.message=sv(s); return r;
+}
+static void copy_string(char *out, size_t cap, const char *s, size_t len) {
+    if (!cap) return;
+    if (len >= cap) len=cap-1;
+    memcpy(out,s,len); out[len]=0;
+    /* A borrowed UTF-8 label may be truncated; never emit half a codepoint. */
+    if (len && ((unsigned char)out[len-1] >= 0x80)) {
+        size_t first=len;
+        while(first && (((unsigned char)out[first-1]&0xC0)==0x80))--first;
+        if(first) {
+            unsigned char lead=(unsigned char)out[first-1];
+            size_t need=lead>=0xF0?4:lead>=0xE0?3:lead>=0xC0?2:1;
+            if(len-(first-1)<need)out[first-1]=0;
+        }
+    }
+}
+static void format_fallback(char *out,size_t cap,const char *fmt,
+                            const CabbirdStringViewV1 *args,size_t n) {
+    size_t k=0;
+    for(size_t i=0;fmt[i] && k+1<cap;++i) {
+        if(fmt[i]=='{' && fmt[i+1]>='0' && fmt[i+1]<='7' && fmt[i+2]=='}') {
+            size_t a=(size_t)(fmt[i+1]-'0');
+            if(a<n)for(size_t j=0;j<args[a].size && k+1<cap;++j)out[k++]=args[a].data[j];
+            i+=2;
+        } else out[k++]=fmt[i];
+    }
+    if(cap)out[k]=0;
+}
+static void text(Context *c,const char *key,const char *fallback,
+                 const CabbirdStringViewV1 *args,size_t n,char *out,size_t cap) {
+    size_t size=cap;
+    if(c->localization && OK(c->localization->translate(c->localization->user,sv(key),
+            sv(fallback),args,n,out,&size))) { out[cap-1]=0; return; }
+    format_fallback(out,cap,fallback,args,n);
+}
+static void draw_text(Context *c,const char *key,const char *fallback) {
+    char b[512];text(c,key,fallback,NULL,0,b,sizeof(b)); c->ui->text(c->ui->user,sv(b));
+}
+static void log_detail(Context *c,const char *event,const char *detail) {
+    char b[512];_snprintf(b,sizeof(b)-1,"ButterflySweep %s: %s",event,detail);b[sizeof(b)-1]=0;
+    c->core->log(c->core->user,CABBIRD_CORE_LOG_LEVEL_V1_INFO,sv(b));
+}
+static int fail(Context *c,const char *what) {copy_string(c->error,sizeof(c->error),what,strlen(what));return 0;}
+static int valid_hotkey(uint32_t key) {
+    return key==0 || (key>VK_BACK && key<255 && key!=VK_ESCAPE &&
+        key!=VK_SHIFT && key!=VK_CONTROL && key!=VK_MENU && key!=VK_LWIN && key!=VK_RWIN &&
+        !(key>=VK_LSHIFT && key<=VK_RMENU));
+}
+static int valid_settings(Settings s) {
+    return s.interval_ms>=250 && s.interval_ms<=10000 &&
+           s.batch>=1 && s.batch<=SWEEP_MAX_BATCH && isfinite(s.radius) && s.radius>=1 && s.radius<=400 &&
+           (s.show_targets==0 || s.show_targets==1) && (s.special_only==0 || s.special_only==1) && valid_hotkey(s.hotkey);
+}
+/* Teleport's recovery-only intent does not suppress native Move/overlap recovery.
+ * Keep one public hold for the active route, including each load and full stay. */
+static int release_route_hold(Context *c) {
+    if(!c->rt_hold.id)return 1;
+    CabbirdStatusV1 r=c->motion->release(c->motion->user,c->rt_hold);
+    if(OK(r) || r.code==CABBIRD_STATUS_V1_NOT_FOUND || r.code==CABBIRD_STATUS_V1_UNAVAILABLE) {
+        c->rt_hold=(CabbirdGenerationHandleV1){0};log_detail(c,"route-motion","released");return 1;
+    }
+    char message[96];_snprintf(message,sizeof(message),"release failed status=%u",r.code);
+    log_detail(c,"route-motion",message);return 0;
+}
+static int acquire_route_hold(Context *c,uint64_t entity) {
+    if(!c->motion || !c->motion->acquire || !c->motion->release) {
+        log_detail(c,"route-motion","public movement hold unavailable");return 0;
+    }
+    if(!release_route_hold(c))return 0;
+    CabbirdUnityPlayerMotionRequestV1 req={0};req.struct_size=sizeof(req);
+    req.mode=CABBIRD_UNITY_PLAYER_MOTION_V1_HOLD_POSITION;req.entity_id=entity;
+    CabbirdStatusV1 r=c->motion->acquire(c->motion->user,&req,&c->rt_hold);
+    char message[384];_snprintf(message,sizeof(message),"acquire status=%u handle=%llu entity=%llu reason=%.*s",r.code,
+        (unsigned long long)c->rt_hold.id,(unsigned long long)entity,
+        (int)(r.message.size>192?192:r.message.size),r.message.data?r.message.data:"");
+    message[sizeof(message)-1]=0;log_detail(c,"route-motion",message);
+    return OK(r) && c->rt_hold.id;
+}
+static void publish(Context *c) {
+    /* All route exits, including scan/binding failures, converge here before Game returns. */
+    if(!rt_active(&c->roundtrip))release_route_hold(c);
+    c->game.mode=c->mode;c->game.pending=0;
+    c->game.roundtrip=c->roundtrip;c->game.comparison=c->rt_comparison;c->game.map_id=c->rt_current_map;
+    c->game.comparison_ready=c->rt_comparison_ready;
+    for(size_t i=0;i<c->seen_count;++i)if(c->seen[i].requested && !c->seen[i].sync_confirmed && !c->seen[i].timed_out)++c->game.pending;
+    AcquireSRWLockExclusive(&c->lock);
+    int changed=c->published.state!=c->game.state || c->published.mode!=c->game.mode || c->published.ordinary!=c->game.ordinary || strcmp(c->published.detail,c->game.detail);
+    int route_changed=c->published.roundtrip.phase!=c->roundtrip.phase || c->published.roundtrip.index!=c->roundtrip.index ||
+        c->published.roundtrip.reason!=c->roundtrip.reason || c->published.roundtrip.cycles!=c->roundtrip.cycles;
+    c->published=c->game;ReleaseSRWLockExclusive(&c->lock);
+    if(route_changed) {
+        char message[192];_snprintf(message,sizeof(message),"phase=%d reason=%d point=%u/%u rounds=%llu hold=%llu",
+            c->roundtrip.phase,c->roundtrip.reason,c->roundtrip.index+1,c->roundtrip.settings.count,
+            (unsigned long long)c->roundtrip.cycles,(unsigned long long)c->rt_hold.id);
+        log_detail(c,"route-state",message);
+    }
+    if(changed){
+        char message[384];_snprintf(message,sizeof(message)-1,"state=%d rows=%zu ordinary=%zu mode=%d detail=%s",
+            c->game.state,c->game.rows,c->game.ordinary,c->mode,c->game.detail);message[sizeof(message)-1]=0;
+        log_detail(c,"state",message);
+    }
+}
+static void halt(Context *c,int reason,const char *detail) {
+    c->mode=0;c->game.state=reason;
+    if(rt_active(&c->roundtrip)){rt_end(&c->roundtrip,reason==ST_SPECIAL?RT_REASON_SPECIAL:RT_REASON_SCAN);c->rt_resume_continuous=0;c->rt_comparison.comparable=0;}
+    copy_string(c->game.detail,sizeof(c->game.detail),detail,strlen(detail));
+}
+static void player_unavailable(Context *c,const char *detail) {
+    if(c->mode==2) {
+        c->game.state=ST_PLAYER;c->game.ordinary=0;
+        copy_string(c->game.detail,sizeof(c->game.detail),detail,strlen(detail));
+        return;
+    }
+    halt(c,ST_PLAYER,detail);
+}
+
+static int type_is(const CabbirdIl2CppApiV1 *a,const CabbirdIl2CppTypeV1 *t,const char *want) {
+    if(!t)return 0;
+    const char *s=a->il2cpp_type_get_name(t);if(!s)return 0;
+    int same=strcmp(s,want)==0; a->il2cpp_free((void*)s);return same;
+}
+static Class *find_class(const CabbirdIl2CppApiV1 *a,const char *ns,const char *name) {
+    size_t count=0;Class *found=NULL;
+    CabbirdIl2CppDomainV1 *domain=a->il2cpp_domain_get();if(!domain)return NULL;
+    const CabbirdIl2CppAssemblyV1 **assemblies=a->il2cpp_domain_get_assemblies(domain,&count);
+    if(!assemblies || count>4096)return NULL;
+    for(size_t i=0;i<count;++i) {
+        CabbirdIl2CppImageV1 *image=a->il2cpp_assembly_get_image(assemblies[i]);
+        if(!image)continue;
+        Class *k=a->il2cpp_class_from_name(image,ns,name);
+        if(k && found && found!=k)return NULL;
+        if(k)found=k;
+    }
+    return found;
+}
+static Field *field(Context *c,const CabbirdIl2CppApiV1 *a,Class *k,const char *name,const char *type) {
+    for(;k;k=a->il2cpp_class_get_parent(k)) {
+        Field *f=a->il2cpp_class_get_field_from_name(k,name);
+        if(f) {
+            if(!type_is(a,a->il2cpp_field_get_type(f),type) ||
+               (a->il2cpp_field_get_flags(f)&0x10u)) {fail(c,name);return NULL;}
+            return f;
+        }
+    }
+    fail(c,name);return NULL;
+}
+static Field *rt_field(const CabbirdIl2CppApiV1 *a,Class *k,const char *name,const char *type,int want_static) {
+    Field *f=k?a->il2cpp_class_get_field_from_name(k,name):NULL;
+    if(!f || !type_is(a,a->il2cpp_field_get_type(f),type) ||
+       ((a->il2cpp_field_get_flags(f)&0x10u)!=0)!=want_static)return NULL;
+    return f;
+}
+static void bind_roundtrip_map(Context *c,const CabbirdIl2CppApiV1 *a) {
+    Class *world=find_class(a,UNIT_NS,"AzurWorld");
+    c->rt_scene_class=find_class(a,RT_NS,"SceneService");
+    c->rt_map_class=find_class(a,RT_MAP_NS,"MapService");
+    c->rt_local_class=find_class(a,RT_MAP_NS,"LocalMap");
+    c->fields[F_RT_SERVICE]=rt_field(a,world,"<service>k__BackingField","Azur.Gameplay.World.Service.SceneService",1);
+    c->fields[F_RT_MAP]=rt_field(a,c->rt_scene_class,"map","Azur.Gameplay.World.Service.Map.MapService",0);
+    c->fields[F_RT_LOCAL]=rt_field(a,c->rt_map_class,"m_Local","Azur.Gameplay.World.Service.Map.LocalMap",0);
+    c->fields[F_RT_MAP_ID]=rt_field(a,c->rt_local_class,"m_CacheMapId","System.Int32",0);
+    c->rt_map_ready=c->fields[F_RT_SERVICE]&&c->fields[F_RT_MAP]&&c->fields[F_RT_LOCAL]&&c->fields[F_RT_MAP_ID];
+}
+static int32_t read_roundtrip_map(Context *c,const CabbirdIl2CppApiV1 *a) {
+    if(!c->rt_map_ready)return 0;
+    Object *scene=NULL,*map=NULL,*local=NULL;int32_t id=0;
+    a->il2cpp_field_static_get_value(c->fields[F_RT_SERVICE],&scene);
+    if(!scene || !a->il2cpp_class_is_assignable_from(c->rt_scene_class,a->il2cpp_object_get_class(scene)))return 0;
+    a->il2cpp_field_get_value(scene,c->fields[F_RT_MAP],&map);
+    if(!map || !a->il2cpp_class_is_assignable_from(c->rt_map_class,a->il2cpp_object_get_class(map)))return 0;
+    a->il2cpp_field_get_value(map,c->fields[F_RT_LOCAL],&local);
+    if(!local || !a->il2cpp_class_is_assignable_from(c->rt_local_class,a->il2cpp_object_get_class(local)))return 0;
+    a->il2cpp_field_get_value(local,c->fields[F_RT_MAP_ID],&id);
+    return id>0?id:0;
+}
+static const Method *method(Context *c,const CabbirdIl2CppApiV1 *a,Class *k,
+                             const char *name,const char *ret,int is_static,
+                             const char **parameters,uint32_t count) {
+    const Method *found=NULL;void *it=NULL;const Method *m;
+    if(!k){fail(c,name);return NULL;}
+    while((m=a->il2cpp_class_get_methods(k,&it))!=NULL) {
+        const char *n=a->il2cpp_method_get_name(m);
+        if(!n || strcmp(n,name) || a->il2cpp_method_get_param_count(m)!=count)continue;
+        uint32_t ignored=0,flags=a->il2cpp_method_get_flags(m,&ignored);
+        if(((flags&0x10u)!=0)!=is_static || !type_is(a,a->il2cpp_method_get_return_type(m),ret))continue;
+        int good=1;
+        for(uint32_t i=0;i<count;++i)if(!type_is(a,a->il2cpp_method_get_param(m,i),parameters[i]))good=0;
+        if(!good)continue;
+        if(found && found!=m){fail(c,"ambiguous method identity");return NULL;}found=m;
+    }
+    if(!found)fail(c,name);
+    return found;
+}
+static int enum_value(Context *c,const CabbirdIl2CppApiV1 *a,const char *name,int32_t *out) {
+    Class *k=find_class(a,NS,name);if(!k)return fail(c,name);
+    Field *under=a->il2cpp_class_get_field_from_name(k,"value__");
+    Field *normal=a->il2cpp_class_get_field_from_name(k,"Normal");
+    if(!under || !normal || !type_is(a,a->il2cpp_field_get_type(under),"System.Int32") ||
+       !(a->il2cpp_field_get_flags(normal)&0x40u))return fail(c,name);
+    a->il2cpp_field_static_get_value(normal,out);return 1;
+}
+static int bind(Context *c,const CabbirdIl2CppApiV1 *a) {
+    if(c->bound)return 1;
+    if(!a || a->struct_size<sizeof(*a) || a->api_version!=1 ||
+       !a->il2cpp_domain_get || !a->il2cpp_domain_get_assemblies || !a->il2cpp_assembly_get_image ||
+       !a->il2cpp_class_from_name || !a->il2cpp_class_get_parent || !a->il2cpp_object_get_class ||
+       !a->il2cpp_class_get_methods || !a->il2cpp_method_get_name || !a->il2cpp_method_get_param_count ||
+       !a->il2cpp_method_get_param || !a->il2cpp_method_get_return_type || !a->il2cpp_method_get_flags ||
+       !a->il2cpp_class_is_assignable_from || !a->il2cpp_class_get_field_from_name ||
+       !a->il2cpp_field_get_value || !a->il2cpp_field_get_type || !a->il2cpp_field_get_flags ||
+       !a->il2cpp_field_static_get_value || !a->il2cpp_type_get_name || !a->il2cpp_free ||
+       !a->il2cpp_runtime_invoke || !a->il2cpp_object_unbox)return fail(c,"incomplete IL2CPP API");
+    c->monster_class=find_class(a,NS,"MonsterData");
+    c->unit_class=find_class(a,UNIT_NS,"EnemyUnit");
+    c->base_class=find_class(a,NS,"BaseData");
+    Class *handle=find_class(a,NS,"EntityHandle"),*entity=find_class(a,NS,"Entity");
+    Class *manager=find_class(a,NS,"EntityManager"),*utility=find_class(a,NS,"EntityUtility");
+    if(!c->monster_class || !c->unit_class || !c->base_class || !handle || !entity || !manager || !utility)
+        return fail(c,"required game type not found");
+    struct FieldSpec {int id;Class *owner;const char *name,*type;} specs[]={
+      {F_CONFIG,c->base_class,"<configId>k__BackingField","System.Int32"},
+      {F_ID,c->base_class,"<entityId>k__BackingField","System.Int32"},
+      {F_INDEX,c->base_class,"<objIndex>k__BackingField","System.UInt32"},
+      {F_VERSION,c->base_class,"<version>k__BackingField","System.Int32"},
+      {F_UNIT,c->monster_class,"<BelongUnit>k__BackingField",UNIT_NS ".EnemyUnit"},
+      {F_SPECIAL,c->monster_class,"<SpecialTypeParam>k__BackingField",NS ".EMonsterSpecialType"},
+      {F_PARAM,c->monster_class,"<SpecialParam>k__BackingField","System.Int32"},
+      {F_COLORFUL,c->monster_class,"<ColorfulId>k__BackingField","System.Int32"},
+      {F_ACTIVE,c->base_class,"<active>k__BackingField","System.Boolean"},
+      {F_DELETE,c->base_class,"<isWaitDelete>k__BackingField","System.Boolean"},
+      {F_WORLD,c->monster_class,"<IsWorldMonster>k__BackingField","System.Boolean"},
+      {F_UNIT_UID,c->unit_class,"<UUID>k__BackingField","System.UInt64"},
+      {F_SERVER_UID,c->unit_class,"<ServerAgentUid>k__BackingField","System.UInt64"},
+      {F_HANDLE_ENTITY,handle,"<entity>k__BackingField",NS ".Entity"},
+      {F_ENTITY_DATA,entity,"data",NS ".BaseData"}
+    };
+    for(size_t i=0;i<COUNT_OF(specs);++i) {
+        c->fields[specs[i].id]=field(c,a,specs[i].owner,specs[i].name,specs[i].type);
+        if(!c->fields[specs[i].id])return 0;
+    }
+    c->monster_type=field(c,a,c->monster_class,"<monsterType>k__BackingField",NS ".EMonsterType");
+    const char *one[]={"System.Int32"},*two[]={NS ".EntityHandle","System.Int32"};
+    c->methods[M_GET]=method(c,a,manager,"GetEntity",NS ".EntityHandle",1,one,1);
+    c->methods[M_KILL]=method(c,a,utility,"KillAliveEntity","System.Void",1,two,2);
+    c->methods[M_DEAD]=method(c,a,manager,"IsEntityDead","System.Boolean",1,one,1);
+    c->methods[M_ALIVE]=method(c,a,c->unit_class,"IsAlive","System.Boolean",0,NULL,0);
+    c->methods[M_SYNC_DEAD]=method(c,a,c->unit_class,"IsDeadBySyncData","System.Boolean",0,NULL,0);
+    c->methods[M_FLASH]=method(c,a,c->monster_class,"get_IsFlash","System.Boolean",0,NULL,0);
+    for(size_t i=0;i<M_COUNT;++i)if(!c->methods[i])return 0;
+    if(!c->monster_type || !enum_value(c,a,"EMonsterSpecialType",&c->normal_special))return 0;
+    bind_roundtrip_map(c,a);
+    c->bound=1;return 1;
+}
+static int invoke(Context *c,const CabbirdIl2CppApiV1 *a,int index,Object *obj,void **args,Object **out) {
+    ++c->managed_calls;
+    Object *exception=NULL;*out=a->il2cpp_runtime_invoke(c->methods[index],obj,args,&exception);
+    return exception==NULL ? 1 : fail(c,"game method raised a managed exception");
+}
+static int invoke_bool(Context *c,const CabbirdIl2CppApiV1 *a,int index,Object *obj,void **args,int *out) {
+    Object *result=NULL;unsigned char value=0;
+    if(!invoke(c,a,index,obj,args,&result) || !result)return fail(c,"missing boxed Boolean");
+    void *address=a->il2cpp_object_unbox(result);
+    CabbirdMutableByteSpanV1 bytes={(uint8_t*)&value,sizeof(value)};
+    if(!address || !OK(c->core->read_memory(c->core->user,(uintptr_t)address,bytes)))return fail(c,"Boolean read failed");
+    *out=value!=0;return 1;
+}
+static int read_row(Context *c,const CabbirdIl2CppApiV1 *a,Object *data,SweepRow *r,Object **handle_out) {
+    memset(r,0,sizeof(*r));
+    if(!data || !a->il2cpp_class_is_assignable_from(c->monster_class,a->il2cpp_object_get_class(data)))
+        return fail(c,"snapshot monster category is not MonsterData");
+    a->il2cpp_field_get_value(data,c->fields[F_ID],&r->entity_id);
+    if(!r->entity_id)return fail(c,"missing gameplay entity ID");
+    void *args[]={&r->entity_id};Object *handle=handle_out?*handle_out:NULL,*entity=NULL,*fresh=NULL;
+    if(!handle && (!invoke(c,a,M_GET,NULL,args,&handle) || !handle))return fail(c,"entity no longer exists");
+    a->il2cpp_field_get_value(handle,c->fields[F_HANDLE_ENTITY],&entity);
+    if(!entity)return fail(c,"entity handle is empty");
+    a->il2cpp_field_get_value(entity,c->fields[F_ENTITY_DATA],&fresh);
+    if(fresh!=data)return fail(c,"entity identity changed");
+    Object *unit=NULL;unsigned char active=0,deleting=0,world=0;int32_t monster_type=0;
+    a->il2cpp_field_get_value(data,c->fields[F_CONFIG],&r->config_id);
+    a->il2cpp_field_get_value(data,c->fields[F_INDEX],&r->pool_index);
+    a->il2cpp_field_get_value(data,c->fields[F_VERSION],&r->version);
+    a->il2cpp_field_get_value(data,c->fields[F_UNIT],&unit);
+    a->il2cpp_field_get_value(data,c->fields[F_ACTIVE],&active);
+    a->il2cpp_field_get_value(data,c->fields[F_DELETE],&deleting);
+    a->il2cpp_field_get_value(data,c->monster_type,&monster_type);
+    a->il2cpp_field_get_value(data,c->fields[F_WORLD],&world);
+    r->monster_type=monster_type;r->world=world!=0;
+    if(!unit || !a->il2cpp_class_is_assignable_from(c->unit_class,a->il2cpp_object_get_class(unit)))
+        return fail(c,"world EnemyUnit unavailable");
+    a->il2cpp_field_get_value(unit,c->fields[F_UNIT_UID],&r->unit_uid);
+    a->il2cpp_field_get_value(unit,c->fields[F_SERVER_UID],&r->server_uid);
+    a->il2cpp_field_get_value(data,c->fields[F_SPECIAL],&r->special_type);
+    a->il2cpp_field_get_value(data,c->fields[F_PARAM],&r->special_param);
+    a->il2cpp_field_get_value(data,c->fields[F_COLORFUL],&r->colorful_id);
+    if(!invoke_bool(c,a,M_ALIVE,unit,NULL,&r->alive) ||
+       !invoke_bool(c,a,M_SYNC_DEAD,unit,NULL,&r->sync_dead) ||
+       !invoke_bool(c,a,M_FLASH,data,NULL,&r->flash) ||
+       !invoke_bool(c,a,M_DEAD,NULL,args,&r->local_dead))return 0;
+    r->data_address=(uint64_t)(uintptr_t)data;
+    r->special_known=1;
+    /* A killed or leaving row stays in the host list for a while.  That is a KNOWN
+     * non-candidate, not an unknown identity, so the sweep skips it instead of halting. */
+    r->retired=(!r->alive || !active || deleting || !r->pool_index || !r->unit_uid) ? 1 : 0;
+    /* The whitelist selects the creature species; EMonsterType is combat grade and does not
+     * determine whether a listed ordinary phenotype is special. Keep only world scope here. */
+    r->valid=r->pool_index && r->unit_uid && active && !deleting && world;
+    if(handle_out)*handle_out=handle;
+    return 1;
+}
+
+static Seen *track(Context *c,const SweepRow *r) {
+    for(size_t i=0;i<c->seen_count;++i)if(sweep_same_individual(&c->seen[i].row,r))return &c->seen[i];
+    /* ponytail: 4096 observations per session; reset counters before expanding the ledger. */
+    if(c->seen_count==SWEEP_MAX_SEEN)return NULL;
+    Seen *s=&c->seen[c->seen_count++];memset(s,0,sizeof(*s));s->row=*r;
+    ++c->game.observed;return s;
+}
+static uint64_t key_of(const SweepRow *r) {return r->server_uid?r->server_uid:r->unit_uid;}
+static int in_baseline(Context *c,const SweepRow *r) {
+    for(size_t i=0;i<c->baseline_count;++i)if(sweep_same_individual(&c->baseline[i],r))return 1;
+    return 0;
+}
+static void record_outcomes(Context *c,const CabbirdIl2CppApiV1 *a,ULONGLONG now) {
+    for(size_t i=0;i<c->seen_count;++i) {
+        Seen *s=&c->seen[i];
+        if(!s->requested || s->sync_confirmed)continue;
+        void *args[]={&s->row.entity_id};Object *h=NULL,*entity=NULL,*data=NULL;
+        if(invoke(c,a,M_GET,NULL,args,&h) && h) {
+            a->il2cpp_field_get_value(h,c->fields[F_HANDLE_ENTITY],&entity);
+            if(entity)a->il2cpp_field_get_value(entity,c->fields[F_ENTITY_DATA],&data);
+            SweepRow fresh;
+            if(data && read_row(c,a,data,&fresh,&h) && sweep_same_lifetime(&s->row,&fresh)) {
+                if(fresh.local_dead && !s->local_confirmed){s->local_confirmed=1;++c->game.local_dead;}
+                if(fresh.sync_dead){
+                    s->sync_confirmed=1;++c->game.sync_dead;
+                    if(s->timed_out){s->timed_out=0;--c->game.unconfirmed;}
+                }
+            }
+        }
+        if(!s->sync_confirmed && !s->timed_out && now-s->requested_at>=10000) {
+            s->timed_out=1;++c->game.unconfirmed;
+            char detail[192];
+            _snprintf(detail,sizeof(detail)-1,"config=%d entity=%d serverUid=%llu; no sync confirmation after 10 seconds; scanning continues, no duplicate request",
+                s->row.config_id,s->row.entity_id,(unsigned long long)s->row.server_uid);
+            detail[sizeof(detail)-1]=0;log_detail(c,"unconfirmed",detail);
+        }
+    }
+}
+static void add_species(Context *c,const SweepRow *r) {
+    Model *m=&c->game;
+    int special=sweep_protection(r,c->normal_special)!=0;
+    for(size_t i=0;i<m->species_count;++i)if(m->species[i].config==(uint32_t)r->config_id) {
+        if(r->alive) {if(special)++m->species[i].special;else ++m->species[i].ordinary;}
+        return;
+    }
+    if(m->species_count==COUNT_OF(m->species))return;
+    Species *s=&m->species[m->species_count++];memset(s,0,sizeof(*s));s->config=(uint32_t)r->config_id;
+    copy_string(s->name,sizeof(s->name),r->name,strlen(r->name));
+    if(r->alive){if(special)++s->special;else ++s->ordinary;}
+}
+
+typedef struct Work {Context *c;Settings settings;RTSettings trip_settings;int command, allow_sweep;LONG stop_epoch;CabbirdUnityPlayerSnapshotV1 player;} Work;
+static int live_player(CabbirdStatusV1 result,const CabbirdUnityPlayerSnapshotV1 *p);
+static void roundtrip_stop(Context *c,int reason) {
+    if(rt_active(&c->roundtrip)) {
+        char message[160];_snprintf(message,sizeof(message),"phase=%d reason=%d point=%u/%u",
+            c->roundtrip.phase,reason,c->roundtrip.index+1,c->roundtrip.settings.count);
+        log_detail(c,"route-stop",message);
+    }
+    rt_end(&c->roundtrip,reason);c->roundtrip.player_wait_since=0;c->roundtrip.scan_wait_since=0;c->mode=0;c->rt_resume_continuous=0;
+    if(reason!=RT_REASON_STOP)c->rt_comparison.comparable=0;
+}
+/* NOT_FOUND can last one frame without changing the host's identity epoch.
+ * Freeze actions and the station clock, never adopt another identity or replay a request. */
+static int roundtrip_player(Context *c,CabbirdStatusV1 result,const CabbirdUnityPlayerSnapshotV1 *p) {
+    RTState *r=&c->roundtrip;uint64_t now=GetTickCount64();
+    if(((OK(result) || p->generation) && p->generation!=r->generation) || (p->entity_id && p->entity_id!=r->entity)) {
+        char message[192];_snprintf(message,sizeof(message),"entity=%llu expected=%llu generation=%llu expectedGeneration=%llu",
+            (unsigned long long)p->entity_id,(unsigned long long)r->entity,
+            (unsigned long long)p->generation,(unsigned long long)r->generation);
+        log_detail(c,"route-identity",message);roundtrip_stop(c,RT_REASON_CHANGED);return 0;
+    }
+    if(!live_player(result,p)) {
+        if(result.code!=CABBIRD_STATUS_V1_NOT_FOUND){roundtrip_stop(c,RT_REASON_PLAYER);return 0;}
+        if(!r->player_wait_since) {
+            r->player_wait_since=now;
+            log_detail(c,"route-player-wait",p->reason[0]?p->reason:"authoritative snapshot temporarily missing");
+        }
+        c->mode=0;c->scan_complete=0;c->rt_after_complete=0;
+        if(rt_moving(r) && r->request_submitted && now>=r->deadline)roundtrip_stop(c,RT_REASON_TIMEOUT);
+        else if(now-r->player_wait_since>=RT_TIMEOUT_MS)roundtrip_stop(c,RT_REASON_PLAYER);
+        return 0;
+    }
+    if(r->player_wait_since) {
+        uint64_t paused=now-r->player_wait_since;
+        if(rt_moving(r) && r->request_submitted && now>=r->deadline){roundtrip_stop(c,RT_REASON_TIMEOUT);return 0;}
+        if(paused>=RT_TIMEOUT_MS){roundtrip_stop(c,RT_REASON_PLAYER);return 0;}
+        if(!rt_moving(r))r->deadline+=paused;
+        if(r->scan_wait_since)r->scan_wait_since+=paused; /* Count overlapping waits only once. */
+        r->player_wait_since=0;c->next_scan=0;
+        if(r->phase==RT_STAY_POINT && c->rt_resume_continuous)c->mode=2;
+        log_detail(c,"route-player-resumed","same authoritative identity; station clock resumed");
+    }
+    return 1;
+}
+static void roundtrip_result_log(Context *c,const char *stage,CabbirdStatusV1 queried,const CabbirdUnityPlayerWriteResultV1 *r) {
+    char reason[256],message[384];
+    copy_string(reason,sizeof(reason),queried.message.data?queried.message.data:"",queried.message.data?queried.message.size:0);
+    _snprintf(message,sizeof(message),"stage=%s status=%u sequence=%u code=%u flags=%u entity=%llu error=%.3f target=%.3f,%.3f,%.3f measured=%.3f,%.3f,%.3f",
+        stage,queried.code,r->request_sequence,r->result_code,r->flags,(unsigned long long)r->entity_id,r->position_error,
+        r->applied_position[0],r->applied_position[1],r->applied_position[2],r->measured_position[0],r->measured_position[1],r->measured_position[2]);
+    message[sizeof(message)-1]=0;log_detail(c,"route-teleport",message);
+    if(reason[0])log_detail(c,"route-teleport-reason",reason);
+}
+static int roundtrip_identity(Work *w,const CabbirdIl2CppApiV1 *a,CabbirdUnityPlayerSnapshotV1 *fresh) {
+    Context *c=w->c;
+    if(action_cancelled(c,w->stop_epoch)) {
+        roundtrip_stop(c,RT_REASON_STOP);return 0;
+    }
+    CabbirdWindowStateV1 ws={0};ws.struct_size=sizeof(ws);
+    if(!OK(c->windows->state(c->windows->user,c->window,&ws)) || !ws.open){roundtrip_stop(c,RT_REASON_STOP);return 0;}
+    fresh->struct_size=sizeof(*fresh);
+    if(!roundtrip_player(c,c->player->snapshot(c->player->user,fresh),fresh))return 0;
+    c->rt_current_map=read_roundtrip_map(c,a);
+    if(!rt_valid_points(&c->roundtrip.settings,c->rt_current_map)){roundtrip_stop(c,RT_REASON_MAP);return 0;}
+    return 1;
+}
+static void roundtrip_record(Work *w,const CabbirdIl2CppApiV1 *a) {
+    Context *c=w->c;int cmd=w->command;
+    if(cmd!=CMD_RT_ADD && (cmd<CMD_RT_DELETE || cmd>=CMD_RT_DOWN+(int)RT_POINT_LIMIT))return;
+    if(rt_active(&c->roundtrip) || c->mode || action_cancelled(c,w->stop_epoch))return;
+    RTPoint point={0};
+    if(cmd==CMD_RT_ADD) {
+        CabbirdUnityPlayerSnapshotV1 fresh={0};fresh.struct_size=sizeof(fresh);
+        point.map=read_roundtrip_map(c,a);
+        if(point.map<=0 || !live_player(c->player->snapshot(c->player->user,&fresh),&fresh) ||
+           fresh.entity_id!=w->player.entity_id || fresh.generation!=w->player.generation)return;
+        memcpy(point.position,fresh.position,sizeof(point.position));
+    }
+    AcquireSRWLockExclusive(&c->lock);
+    RTSettings *s=&c->rt_settings;int changed=0;
+    if(!action_cancelled(c,w->stop_epoch)) {
+        if(cmd==CMD_RT_ADD && s->count<RT_POINT_LIMIT){s->points[s->count++]=point;changed=1;}
+        else if(cmd>=CMD_RT_DELETE && cmd<CMD_RT_UP) {
+            uint32_t i=(uint32_t)(cmd-CMD_RT_DELETE);
+            if(i<s->count){memmove(&s->points[i],&s->points[i+1],(s->count-i-1)*sizeof(RTPoint));--s->count;changed=1;}
+        } else {
+            int up=cmd<CMD_RT_DOWN;uint32_t i=(uint32_t)(cmd-(up?CMD_RT_UP:CMD_RT_DOWN));
+            if(i<s->count && (up?i>0:i+1<s->count)) {
+                uint32_t j=up?i-1:i+1;RTPoint p=s->points[i];s->points[i]=s->points[j];s->points[j]=p;changed=1;
+            }
+        }
+    }
+    if(changed){++c->rt_settings_revision;c->save_error=0;}
+    ReleaseSRWLockExclusive(&c->lock);
+    if(changed) {
+        memset(c->rt_history,0,sizeof(c->rt_history));c->rt_comparison=(RTCompare){0};
+        c->rt_comparison_ready=0;c->roundtrip=(RTState){0};
+    }
+}
+static int roundtrip_submit(Work *w,const CabbirdIl2CppApiV1 *a,uint64_t now,const double target[3]) {
+    Context *c=w->c;CabbirdUnityPlayerSnapshotV1 fresh={0};
+    if(!roundtrip_identity(w,a,&fresh))return 0;
+    CabbirdUnityPlayerWriteResultV1 previous={0};previous.struct_size=sizeof(previous);
+    CabbirdStatusV1 result=c->teleport->state(c->teleport->user,&previous);
+    if(!OK(result) && result.code!=CABBIRD_STATUS_V1_NOT_FOUND){roundtrip_stop(c,RT_REASON_TELEPORT);return 0;}
+    CabbirdUnityPlayerWriteRequestV1 req={0};req.struct_size=sizeof(req);req.entity_id=fresh.entity_id;
+    memcpy(req.position,target,sizeof(req.position));
+    /* The Game callback serializes other plugin submitters; the epoch rejects a Render stop. */
+    if(action_cancelled(c,w->stop_epoch)){roundtrip_stop(c,RT_REASON_STOP);return 0;}
+    int have_previous=OK(result);
+    result=c->teleport->teleport(c->teleport->user,&req);
+    if(!OK(result)){roundtrip_result_log(c,"submit",result,&previous);roundtrip_stop(c,RT_REASON_TELEPORT);return 0;}
+    rt_submitted(&c->roundtrip,now,have_previous,previous.request_sequence,target);
+    c->rt_comparison_ready=0;c->mode=0;return 1;
+}
+static void roundtrip_capture(Context *c) {
+    RTHistory *h=&c->rt_history[c->roundtrip.index];
+    h->count=c->rt_after_count;h->complete=c->rt_after_complete;h->observed=1;
+    memcpy(h->uids,c->rt_after,h->count*sizeof(h->uids[0]));
+}
+/* Runs only after this tick's complete phenotype scan. No sleep, I/O, or retry queue. */
+static int roundtrip_drive(Work *w,const CabbirdIl2CppApiV1 *a,uint64_t now,uint64_t revision) {
+    Context *c=w->c;RTState *r=&c->roundtrip;
+    int starting=w->command==CMD_RT_ONCE || w->command==CMD_RT_LOOP;
+    if(starting) {
+        if(rt_active(r) || c->mode==1)return 0;
+        if(action_cancelled(c,w->stop_epoch)){roundtrip_stop(c,RT_REASON_STOP);return 0;}
+        if(!c->teleport || !c->teleport->teleport || !c->teleport->state){roundtrip_stop(c,RT_REASON_TELEPORT);return 0;}
+        if(!rt_valid_points(&w->trip_settings,c->rt_current_map)){roundtrip_stop(c,RT_REASON_POINTS);return 0;}
+        c->rt_resume_continuous=c->mode==2;c->mode=0;
+        c->rt_comparison=(RTCompare){0};c->rt_comparison_ready=0;
+        rt_begin(r,&w->trip_settings,w->command==CMD_RT_LOOP,w->player.entity_id,w->player.generation,now,
+                 rt_near(w->player.position,w->trip_settings.points[0].position));
+        r->arrival_revision=revision;
+        if(!acquire_route_hold(c,r->entity)){roundtrip_stop(c,RT_REASON_TELEPORT);return 0;}
+        if(r->phase==RT_TO_POINT){roundtrip_submit(w,a,now,r->settings.points[0].position);return 0;}
+    }
+    if(!rt_active(r))return 1;
+    CabbirdUnityPlayerSnapshotV1 fresh={0};
+    if(!roundtrip_identity(w,a,&fresh))return 0;
+    if(!rt_moving(r) && !rt_near(fresh.position,r->settings.points[r->index].position)) {
+        char message[256];const double *target=r->settings.points[r->index].position;
+        _snprintf(message,sizeof(message),"point=%u current=%.3f,%.3f,%.3f expected=%.3f,%.3f,%.3f",
+            r->index+1,fresh.position[0],fresh.position[1],fresh.position[2],target[0],target[1],target[2]);
+        log_detail(c,"route-position",message);roundtrip_stop(c,RT_REASON_AWAY);return 0;
+    }
+    now=GetTickCount64();
+    if(rt_moving(r) && !r->request_submitted) {
+        roundtrip_submit(w,a,now,r->settings.points[r->index].position);return 0;
+    }
+    if(starting)rt_arrived(r,now,revision);
+    if(rt_moving(r)) {
+        CabbirdUnityPlayerWriteResultV1 result={0};result.struct_size=sizeof(result);
+        CabbirdStatusV1 queried=c->teleport->state(c->teleport->user,&result);
+        if((!OK(queried) && queried.code!=CABBIRD_STATUS_V1_NOT_FOUND) ||
+           (OK(queried) && (result.result_code>1 || result.flags || result.struct_size<sizeof(result))))
+            roundtrip_result_log(c,"poll",queried,&result);
+        if(!OK(queried) && queried.code!=CABBIRD_STATUS_V1_NOT_FOUND){roundtrip_stop(c,RT_REASON_TELEPORT);return 0;}
+        if(OK(queried) && (result.struct_size<sizeof(result) || result.flags!=CABBIRD_UNITY_PLAYER_WRITE_V1_NONE)) {
+            roundtrip_stop(c,RT_REASON_TELEPORT);return 0;
+        }
+        /* Query first, then sample the live player; the pre-scan sample is not arrival proof. */
+        if(!roundtrip_identity(w,a,&fresh))return 0;
+        now=GetTickCount64();
+        int arrived=rt_result(r,now,OK(queried),result.request_sequence,result.result_code,result.entity_id,result.applied_position,1,fresh.position);
+        if(arrived<0){c->mode=0;c->rt_resume_continuous=0;return 0;}
+        if(arrived && (!rt_near(result.measured_position,r->target) || !isfinite(result.position_error) ||
+                       result.position_error<0 || result.position_error>RT_POSITION_TOLERANCE)) {
+            roundtrip_stop(c,RT_REASON_TELEPORT);return 0;
+        }
+        /* Callbacks and scans may take time; never backdate the confirmed arrival. */
+        if(arrived)rt_arrived(r,GetTickCount64(),revision);
+        return 0;
+    }
+    if(r->phase==RT_LOAD_POINT) {
+        if(!rt_due(r,now))return 0;
+        if(!rt_fresh_scan(now,revision,c->scan_revision_ms,r->arrival_revision,c->scan_complete)) {
+            if(now>=r->deadline+RT_TIMEOUT_MS)roundtrip_stop(c,RT_REASON_SCAN);
+            return 0;
+        }
+        RTHistory *h=&c->rt_history[r->index];
+        c->rt_comparison=rt_compare(h->uids,h->count,c->rt_after,c->rt_after_count,h->observed&&h->complete&&c->rt_after_complete);
+        c->rt_comparison.first=!h->observed;c->rt_comparison_ready=1;
+        roundtrip_capture(c);rt_loaded(r,GetTickCount64());
+        if(c->rt_resume_continuous)c->mode=2;
+        return 1;
+    }
+    if(r->phase==RT_STAY_POINT) {
+        if(!rt_due(r,now))return 1;
+        roundtrip_capture(c);c->mode=0;
+        if(rt_advance(r,now))roundtrip_submit(w,a,now,r->settings.points[r->index].position);
+        else c->rt_resume_continuous=0;
+    }
+    return 0;
+}
+
+static CabbirdStatusV1 CABBIRD_CALL game_work(void *raw,const CabbirdIl2CppApiV1 *a) {
+    Work *w=(Work*)raw;Context *c=w->c;ULONGLONG now=GetTickCount64();
+    if(!bind(c,a)){halt(c,ST_BINDING,c->error);return status(CABBIRD_STATUS_V1_UNAVAILABLE,"game binding failed");}
+    if(!c->game.scans && c->teleport && c->teleport->state) {
+        CabbirdUnityPlayerWriteResultV1 last={0};last.struct_size=sizeof(last);
+        CabbirdStatusV1 queried=c->teleport->state(c->teleport->user,&last);
+        if(OK(queried))roundtrip_result_log(c,"existing",queried,&last);
+    }
+    int settings_changed=c->active_settings.interval_ms!=w->settings.interval_ms ||
+        c->active_settings.batch!=w->settings.batch || c->active_settings.radius!=w->settings.radius;
+    c->rt_current_map=read_roundtrip_map(c,a);
+    roundtrip_record(w,a);
+    c->scan_complete=0;c->rt_after_complete=0;
+    if(rt_active(&c->roundtrip) && (c->roundtrip.generation!=w->player.generation || c->roundtrip.entity!=w->player.entity_id)) {
+        rt_end(&c->roundtrip,RT_REASON_CHANGED);c->mode=0;c->rt_resume_continuous=0;
+    }
+    if(c->world_epoch!=w->player.generation || c->player_address!=w->player.entity_id || settings_changed) {
+        /* Mount changes advance the host identity epoch; retain continuous intent and the
+         * submission ledger, then rebuild every candidate against the new live player. */
+        int resume=c->mode==2 && !settings_changed;
+        c->world_epoch=w->player.generation;c->player_address=w->player.entity_id;c->active_settings=w->settings;
+        c->baseline_started=0;
+        if(!resume){c->mode=0;c->game.state=ST_CHANGED;}
+        if(w->command!=CMD_ONCE && w->command!=CMD_CONTINUOUS)w->command=CMD_SCAN;
+    }
+    if(w->command==CMD_RESET && !rt_active(&c->roundtrip)) {c->mode=0;c->seen_count=0;memset(&c->game,0,sizeof(c->game));}
+    record_outcomes(c,a,now);
+    c->row_count=0;c->game.species_count=0;c->game.protected_count=0;
+    c->game.source_count=0;c->game.monster_count=0;c->game.nearby_count=0;c->game.read_failures=0;
+    c->error[0]=0;char first_failure[256]={0};
+    uint64_t revision=c->entities->generation(c->entities->user);
+    if(revision!=c->scan_revision || !c->scan_revision_ms){c->scan_revision=revision;c->scan_revision_ms=now;}
+    uint32_t count=c->entities->entity_count(c->entities->user);
+    c->game.source_count=count;
+    if(count>32768){halt(c,ST_CAPACITY,"entity snapshot exceeds 32768 rows");return status(0,NULL);}
+    int complete=1,found_special=0;uint32_t category_only=0,retired_count=0;
+    c->rt_after_count=0;
+    SweepRow special_row={0};
+    for(uint32_t i=0;i<count;++i) {
+        CabbirdUnityEntityV1 e={0};e.struct_size=sizeof(e);
+        if(!OK(c->entities->entity_at(c->entities->user,i,&e))){
+            complete=0;++c->game.read_failures;
+            if(!first_failure[0])copy_string(first_failure,sizeof(first_failure),"entity snapshot index unavailable",strlen("entity snapshot index unavailable"));
+            continue;
+        }
+        if(e.kind!=CABBIRD_UNITY_ENTITY_V1_KIND_MONSTER)continue;
+        ++c->game.monster_count;
+        double d2=0;
+        for(size_t n=0;n<3;++n){double d=e.bounds_center[n]-w->player.position[n];d2+=d*d;}
+        if(!isfinite(d2)){complete=0;++c->game.read_failures;
+            if(!first_failure[0])copy_string(first_failure,sizeof(first_failure),"non-finite entity position",strlen("non-finite entity position"));
+            continue;
+        }
+        int route_watch=rt_active(&c->roundtrip) || w->command==CMD_RT_ONCE || w->command==CMD_RT_LOOP;
+        if(d2>w->settings.radius*w->settings.radius && !route_watch)continue;
+        if(d2<=w->settings.radius*w->settings.radius)++c->game.nearby_count;
+        if(!(e.flags&CABBIRD_UNITY_ENTITY_V1_VALID) || (e.flags&CABBIRD_UNITY_ENTITY_V1_STALE) || !e.entity_id){
+            complete=0;++c->game.read_failures;
+            if(!first_failure[0])copy_string(first_failure,sizeof(first_failure),"stale or invalid entity snapshot",strlen("stale or invalid entity snapshot"));
+            continue;
+        }
+        Class *actual=a->il2cpp_object_get_class((Object*)(uintptr_t)e.entity_id);
+        if(actual && !a->il2cpp_class_is_assignable_from(c->monster_class,actual)){
+            ++category_only;continue; /* The host camp category also includes other data classes. */
+        }
+        if(!actual){complete=0;++c->game.read_failures;
+            if(!first_failure[0])copy_string(first_failure,sizeof(first_failure),"entity class unavailable",strlen("entity class unavailable"));
+            continue;
+        }
+        int32_t config_id=0;
+        a->il2cpp_field_get_value((Object*)(uintptr_t)e.entity_id,c->fields[F_CONFIG],&config_id);
+        const SweepTarget *target=sweep_target(&c->catalog,config_id);
+        if(!target)continue; /* Reject unrelated species before any managed invocation. */
+        SweepRow r;
+        if(!read_row(c,a,(Object*)(uintptr_t)e.entity_id,&r,NULL)){
+            complete=0;++c->game.read_failures;
+            if(!first_failure[0])copy_string(first_failure,sizeof(first_failure),c->error,strlen(c->error));
+            continue;
+        }
+        r.distance2=d2;memcpy(r.position,e.bounds_center,sizeof(r.position));
+        copy_string(r.name,sizeof(r.name),target->name,strlen(target->name));
+        if(!r.name[0]){_snprintf(r.name,sizeof(r.name)-1,"#%d",r.config_id);r.name[sizeof(r.name)-1]=0;}
+        if(r.retired)++retired_count;
+        if(r.alive && !r.retired && sweep_protection(&r,c->normal_special)){found_special=1;special_row=r;}
+        if(r.valid && r.alive && !r.retired && !r.local_dead && !r.sync_dead && d2<=w->settings.radius*w->settings.radius) {
+            if(c->rt_after_count<RT_UID_LIMIT)c->rt_after[c->rt_after_count++]=r.server_uid;
+            else complete=0;
+        }
+        if(c->row_count==SWEEP_MAX_ROWS){complete=0;
+            if(!first_failure[0])copy_string(first_failure,sizeof(first_failure),"scan row capacity exceeded",strlen("scan row capacity exceeded"));
+            continue;
+        }
+        c->rows[c->row_count++]=r;add_species(c,&r);
+    }
+    if(revision!=c->entities->generation(c->entities->user)){complete=0;
+        if(!first_failure[0])copy_string(first_failure,sizeof(first_failure),"entity snapshot revision changed",strlen("entity snapshot revision changed"));
+    }
+    c->game.rows=c->row_count;
+    char summary[512];
+    _snprintf(summary,sizeof(summary)-1,"source=%u monsters=%u nearby=%u readable=%zu failures=%u categoryOnly=%u retired=%u fixedFamilies=2 reason=%s",
+        count,c->game.monster_count,c->game.nearby_count,c->row_count,c->game.read_failures,category_only,retired_count,first_failure);
+    summary[sizeof(summary)-1]=0;
+    if(strcmp(summary,c->last_scan)) {log_detail(c,"scan",summary);copy_string(c->last_scan,sizeof(c->last_scan),summary,strlen(summary));}
+    if(found_special) {
+        c->game.protected_count=1;memcpy(c->game.protected_position,special_row.position,sizeof(special_row.position));
+        halt(c,ST_SPECIAL,"special target observed; automatic actions stopped");roundtrip_stop(c,RT_REASON_SPECIAL);return status(0,NULL);
+    }
+    c->scan_complete=complete;c->rt_after_complete=complete;
+    if(!complete){halt(c,ST_INCOMPLETE,first_failure[0]?first_failure:"incomplete entity scan");
+        if(rt_active(&c->roundtrip) || w->command==CMD_RT_ONCE || w->command==CMD_RT_LOOP)roundtrip_stop(c,RT_REASON_SCAN);
+        return status(0,NULL);}
+    if(!count){
+        if(rt_active(&c->roundtrip) || w->command==CMD_RT_ONCE || w->command==CMD_RT_LOOP)roundtrip_stop(c,RT_REASON_SCAN);
+        c->game.ordinary=0;
+        if(c->mode==2){c->game.state=ST_SOURCE_EMPTY;c->game.detail[0]=0;}
+        else halt(c,ST_SOURCE_EMPTY,"host entity snapshot is empty");
+        return status(0,NULL);
+    }
+    SweepPlan plan=sweep_plan(&c->catalog,c->rows,c->row_count,complete,c->normal_special,w->settings.radius);
+    c->game.ordinary=plan.count;
+    for(size_t i=0;i<c->row_count;++i) {
+        SweepRow *r=&c->rows[i];
+        if(!track(c,r)){halt(c,ST_CAPACITY,"observation ledger full; reset counters");return status(0,NULL);}
+    }
+    if(plan.decision==SWEEP_SPECIAL) {
+        c->game.protected_count=1;
+        SweepRow *r=&c->rows[plan.special_index];
+        memcpy(c->game.protected_position,r->position,sizeof(r->position));
+        char b[256];_snprintf(b,sizeof(b)-1,"special target config=%d entity=%d uid=%llu",r->config_id,r->entity_id,(unsigned long long)key_of(r));b[sizeof(b)-1]=0;
+        if(c->mode)log_detail(c,"protected",b);
+        halt(c,ST_SPECIAL,b);return status(0,NULL);
+    }
+    if(plan.decision==SWEEP_UNSUPPORTED) {
+        SweepRow *r=&c->rows[plan.unsupported_index];char b[192];
+        _snprintf(b,sizeof(b)-1,"live target outside ordinary wild scope config=%d entity=%d world=%d monsterType=%d",
+            r->config_id,r->entity_id,r->world,r->monster_type);b[sizeof(b)-1]=0;
+        halt(c,ST_UNSUPPORTED,b);return status(0,NULL);
+    }
+    if(plan.decision==SWEEP_INCOMPLETE || plan.decision==SWEEP_INVALID) {
+        halt(c,ST_INCOMPLETE,complete?"target identity or special state is unknown":"incomplete/stale snapshot; no actions issued");return status(0,NULL);
+    }
+    if((w->command==CMD_ONCE || w->command==CMD_CONTINUOUS) && !rt_active(&c->roundtrip)) {
+        c->mode=w->command==CMD_ONCE?1:2;c->baseline_started=0;
+    }
+    now=GetTickCount64();
+    if(rt_active(&c->roundtrip) || w->command==CMD_RT_ONCE || w->command==CMD_RT_LOOP) {
+        RTState *r=&c->roundtrip;
+        int fresh=c->scan_revision_ms && now-c->scan_revision_ms<=RT_SCAN_AGE_MS;
+        /* Complete readable rows can outlive a host refresh during loading/low frame rate.
+         * Suspend actions, retaining both intents, until a new revision; never trust old positions. */
+        if(!fresh) {
+            if(!rt_active(r)){roundtrip_stop(c,RT_REASON_SCAN);return status(0,NULL);}
+            if(!r->scan_wait_since) {
+                r->scan_wait_since=now;
+                log_detail(c,"route-scan-wait","complete snapshot exceeded 500ms; automatic actions paused");
+            }
+            c->mode=0;
+            if(rt_moving(r) && r->request_submitted && now>=r->deadline)roundtrip_stop(c,RT_REASON_TIMEOUT);
+            else if(now-r->scan_wait_since>=RT_TIMEOUT_MS)roundtrip_stop(c,RT_REASON_SCAN);
+            return status(0,NULL);
+        }
+        if(r->scan_wait_since) {
+            uint64_t paused=now-r->scan_wait_since;
+            if(rt_moving(r) && r->request_submitted && now>=r->deadline){roundtrip_stop(c,RT_REASON_TIMEOUT);return status(0,NULL);}
+            if(paused>=RT_TIMEOUT_MS){roundtrip_stop(c,RT_REASON_SCAN);return status(0,NULL);}
+            if(!rt_moving(r))r->deadline+=paused;
+            r->scan_wait_since=0;
+            if(r->phase==RT_STAY_POINT && c->rt_resume_continuous)c->mode=2;
+            log_detail(c,"route-scan-resumed","fresh complete revision; route and prior continuous intent retained");
+        }
+    }
+    if(!roundtrip_drive(w,a,now,revision))return status(0,NULL);
+    if(c->mode==1 && !c->baseline_started) {
+        c->baseline_count=0;
+        for(size_t i=0;i<plan.count;++i)c->baseline[c->baseline_count++]=c->rows[plan.indices[i]];
+        c->baseline_started=1;
+    }
+    if(!plan.count){c->game.state=ST_EMPTY;if(c->mode==1)c->mode=0;return status(0,NULL);}
+    c->game.state=ST_READY;c->game.detail[0]=0;
+    if(!c->mode || !w->allow_sweep)return status(0,NULL);
+    int32_t attacker=0;Object *pd=(Object*)(uintptr_t)w->player.entity_id;
+    if(!a->il2cpp_class_is_assignable_from(c->base_class,a->il2cpp_object_get_class(pd))) {
+        halt(c,ST_PLAYER,"controlled player data type changed");return status(0,NULL);
+    }
+    a->il2cpp_field_get_value(pd,c->fields[F_ID],&attacker);
+    if(!attacker){halt(c,ST_PLAYER,"controlled gameplay entity ID unavailable");return status(0,NULL);}
+    unsigned issued=0,eligible=0;
+    for(size_t i=0;i<plan.count;++i) {
+        SweepRow *r=&c->rows[plan.indices[i]];
+        if(c->mode==1 && !in_baseline(c,r))continue;
+        Seen *s=track(c,r);if(!s){halt(c,ST_CAPACITY,"observation ledger full");break;}
+        if(s->requested)continue;
+        ++eligible;
+        if(issued>=w->settings.batch)continue;
+        if(action_cancelled(c,w->stop_epoch)){halt(c,ST_CHANGED,"stop/settings changed");break;}
+        CabbirdUnityPlayerSnapshotV1 current={0};current.struct_size=sizeof(current);
+        if(!OK(c->player->snapshot(c->player->user,&current)) ||
+            !(current.flags&CABBIRD_UNITY_PLAYER_V1_VALID) ||
+           (current.flags&CABBIRD_UNITY_PLAYER_V1_IDENTITY_PROXIMITY) || !current.entity_id) {
+            player_unavailable(c,"authoritative player sample temporarily unavailable");break;
+        }
+        if(current.generation!=w->player.generation || current.entity_id!=w->player.entity_id) {
+            if(c->mode==2)player_unavailable(c,"controlled entity changed; awaiting a fresh scan");
+            else halt(c,ST_CHANGED,"player/scene changed during sweep");
+            break;
+        }
+        SweepRow fresh;Object *handle=NULL;
+        if(!read_row(c,a,(Object*)(uintptr_t)r->data_address,&fresh,&handle) || !sweep_same_lifetime(r,&fresh)) {
+            halt(c,ST_CHANGED,"target changed before native call");break;
+        }
+        fresh.distance2=r->distance2;
+        SweepPlan one=sweep_plan(&c->catalog,&fresh,1,1,c->normal_special,w->settings.radius);
+        if(one.decision==SWEEP_NO_TARGET)continue; /* Died or left since the scan: nothing to kill. */
+        if(one.decision!=SWEEP_READY){
+            if(one.decision==SWEEP_SPECIAL){c->game.protected_count=1;memcpy(c->game.protected_position,r->position,sizeof(r->position));}
+            if(one.decision==SWEEP_UNSUPPORTED){
+                char detail[192];_snprintf(detail,sizeof(detail)-1,"live target outside ordinary wild scope config=%d entity=%d world=%d monsterType=%d",
+                    fresh.config_id,fresh.entity_id,fresh.world,fresh.monster_type);detail[sizeof(detail)-1]=0;
+                halt(c,ST_UNSUPPORTED,detail);
+            } else halt(c,one.decision==SWEEP_SPECIAL?ST_SPECIAL:ST_CHANGED,"target changed before native call");
+            break;
+        }
+        if(fresh.entity_id==attacker){halt(c,ST_CHANGED,"self target excluded");break;}
+        void *args[]={handle,&attacker};Object *ignored=NULL;
+        if(action_cancelled(c,w->stop_epoch)){halt(c,ST_CHANGED,"stop/settings changed");break;}
+        /* Mark before submission: a fault or disappearing model never creates a blind retry. */
+        s->requested=1;s->requested_at=now;++c->game.requested;
+        if(!invoke(c,a,M_KILL,NULL,args,&ignored)){halt(c,ST_ERROR,c->error);break;}
+        ++issued;
+        char b[256];_snprintf(b,sizeof(b)-1,"config=%d entity=%d serverUid=%llu unitUid=%llu",r->config_id,r->entity_id,(unsigned long long)r->server_uid,(unsigned long long)r->unit_uid);b[sizeof(b)-1]=0;
+        log_detail(c,"native-request",b);
+    }
+    if(c->mode==1 && eligible<=issued)c->mode=0;
+    return status(0,NULL);
+}
+
+static int live_player(CabbirdStatusV1 result,const CabbirdUnityPlayerSnapshotV1 *p) {
+    return OK(result) && (p->flags&CABBIRD_UNITY_PLAYER_V1_VALID) &&
+        !(p->flags&CABBIRD_UNITY_PLAYER_V1_IDENTITY_PROXIMITY) && p->entity_id &&
+        isfinite(p->position[0]) && isfinite(p->position[1]) && isfinite(p->position[2]);
+}
+static void clear_tracking(Context *c) {
+    AcquireSRWLockExclusive(&c->lock);c->tracking.count=0;ReleaseSRWLockExclusive(&c->lock);
+}
+static void tracking_words(Context *c) {
+    TrackingWords *t=&c->tracking_words;
+    text(c,"tracking.ordinary","Ordinary",NULL,0,t->ordinary,sizeof(t->ordinary));
+    text(c,"tracking.special","Special",NULL,0,t->special,sizeof(t->special));
+    text(c,"tracking.flash","Flash",NULL,0,t->flash,sizeof(t->flash));
+    text(c,"tracking.colorful","Colorful",NULL,0,t->colorful,sizeof(t->colorful));
+    CabbirdStringViewV1 slots[]={sv("{0}"),sv("{1}"),sv("{2}"),sv("{3}"),sv("{4}"),sv("{5}")};
+    text(c,"tracking.label","{0} | {1} | {2} m",slots,3,t->label,sizeof(t->label));
+    text(c,"tracking.position","{0} | {1} | {2} m | XYZ {3}, {4}, {5}",slots,6,t->list,sizeof(t->list));
+    text(c,"tracking.loaded","Loaded targets | XYZ: special first, then nearest",NULL,0,t->heading,sizeof(t->heading));
+}
+static int marker_before(const Marker *a,const Marker *b) {
+    if((a->protection!=0)!=(b->protection!=0))return a->protection!=0;
+    return a->distance2<b->distance2;
+}
+/* Only Game touches managed objects. Discover directly from the current host
+ * snapshot, independent of the bounded sweep cache, and re-read each phenotype. */
+static CabbirdStatusV1 CABBIRD_CALL tracking_work(void *raw,const CabbirdIl2CppApiV1 *a) {
+    Work *w=(Work*)raw;Context *c=w->c;Tracking *t=&c->tracking_work;
+    t->count=0;
+    if(!c->bound)return status(CABBIRD_STATUS_V1_UNAVAILABLE,NULL);
+    uint64_t now=GetTickCount64(),revision=c->entities->generation(c->entities->user);
+    if(revision!=c->tracking_revision) {
+        c->tracking_revision=revision;c->tracking_revision_ms=now;
+    }
+    t->sampled_ms=now;t->revision_ms=c->tracking_revision_ms;
+    if(!t->revision_ms || now-t->revision_ms>TRACK_MAX_AGE_MS)return status(0,NULL);
+    uint32_t count=c->entities->entity_count(c->entities->user);
+    if(count>32768)return status(0,NULL);
+    for(uint32_t i=0;i<count;++i) {
+        CabbirdUnityEntityV1 e={0};e.struct_size=sizeof(e);
+        if(!OK(c->entities->entity_at(c->entities->user,i,&e)) ||
+           e.kind!=CABBIRD_UNITY_ENTITY_V1_KIND_MONSTER || !e.entity_id ||
+           !(e.flags&CABBIRD_UNITY_ENTITY_V1_VALID) || (e.flags&CABBIRD_UNITY_ENTITY_V1_STALE))continue;
+        double d2=0;
+        for(size_t n=0;n<3;++n){double d=e.bounds_center[n]-w->player.position[n];d2+=d*d;}
+        if(!isfinite(d2) || d2>w->settings.radius*w->settings.radius)continue;
+        Object *data=(Object*)(uintptr_t)e.entity_id;
+        Class *actual=a->il2cpp_object_get_class(data);
+        if(!actual || !a->il2cpp_class_is_assignable_from(c->monster_class,actual))continue;
+        int32_t config_id=0;
+        a->il2cpp_field_get_value(data,c->fields[F_CONFIG],&config_id);
+        if(!sweep_target(&c->catalog,config_id))continue;
+        SweepRow fresh;
+        if(!read_row(c,a,data,&fresh,NULL) || !fresh.valid || !fresh.world ||
+           !fresh.alive || fresh.retired || fresh.local_dead || fresh.sync_dead || !fresh.special_known)continue;
+        const SweepTarget *target=sweep_target(&c->catalog,fresh.config_id);
+        if(!target)continue;
+        Marker m={0};m.distance2=d2;memcpy(m.position,e.bounds_center,sizeof(m.position));
+        m.protection=sweep_protection(&fresh,c->normal_special);
+        /* These opaque colors agree with both public RGBA and the shipped byte reversal. */
+        m.color=m.protection?CABBIRD_RGBA_V1(255,96,96,255):CABBIRD_RGBA_V1(255,255,255,255);
+        size_t at=0;while(at<t->count && !marker_before(&m,&t->markers[at]))++at;
+        if(at==TRACK_LIMIT)continue;
+        size_t end=t->count<TRACK_LIMIT?t->count++:TRACK_LIMIT-1;
+        while(end>at){t->markers[end]=t->markers[end-1];--end;}
+        char distance[48],x[48],y[48],z[48];
+        _snprintf(distance,sizeof(distance),"%.1f",sqrt(d2));
+        _snprintf(x,sizeof(x),"%.1f",m.position[0]);_snprintf(y,sizeof(y),"%.1f",m.position[1]);_snprintf(z,sizeof(z),"%.1f",m.position[2]);
+        distance[sizeof(distance)-1]=x[sizeof(x)-1]=y[sizeof(y)-1]=z[sizeof(z)-1]=0;
+        const TrackingWords *words=&c->tracking_words;
+        const char *kind=!m.protection?words->ordinary:(m.protection&SWEEP_PROTECT_FLASH)?words->flash:
+            (m.protection&SWEEP_PROTECT_COLORFUL)?words->colorful:words->special;
+        CabbirdStringViewV1 values[]={sv(target->name),sv(kind),sv(distance),sv(x),sv(y),sv(z)};
+        format_fallback(m.label,sizeof(m.label),words->label,values,3);
+        format_fallback(m.list,sizeof(m.list),words->list,values,6);
+        t->markers[at]=m;
+    }
+    CabbirdUnityPlayerSnapshotV1 current={0};current.struct_size=sizeof(current);
+    if(revision!=c->entities->generation(c->entities->user) ||
+       !live_player(c->player->snapshot(c->player->user,&current),&current) ||
+       current.generation!=w->player.generation || current.entity_id!=w->player.entity_id)t->count=0;
+    copy_string(t->heading,sizeof(t->heading),c->tracking_words.heading,strlen(c->tracking_words.heading));
+    return status(0,NULL);
+}
+static void refresh_tracking(Work *w,int force) {
+    Context *c=w->c;uint64_t now=GetTickCount64();
+    if(!w->settings.show_targets){clear_tracking(c);c->next_tracking=0;return;}
+    if(!force && now<c->next_tracking)return;
+    c->next_tracking=now+TRACK_REFRESH_MS;
+    CabbirdStatusV1 result=c->runtime->with_runtime(c->runtime->user,tracking_work,w);
+    AcquireSRWLockExclusive(&c->lock);
+    if(OK(result))c->tracking=c->tracking_work;else c->tracking.count=0;
+    ReleaseSRWLockExclusive(&c->lock);
+}
+static float clamp_pixel(float x,float low,float high){return x<low?low:x>high?high:x;}
+/* Text is already localized/formatted in Game; Render uses bounded stack values
+ * and a try-lock, with no runtime calls, allocation, I/O or waiting. */
+static float overlay_text(const CabbirdUnityOverlayFrameV1 *f,const char *s,float x,float y,uint32_t color,float scale) {
+    float width=0,height=0;float max_width=(float)f->viewport_width-24,max_height=(float)f->viewport_height-24;
+    if(!f->measure_text(f->user,sv(s),scale,&width,&height) || !isfinite(width) || !isfinite(height) ||
+       width<0 || height<=0)return 0;
+    if(width>max_width) {
+        scale*=max_width/width;
+        if(scale<0.6f || !f->measure_text(f->user,sv(s),scale,&width,&height))return 0;
+    }
+    if(!isfinite(width) || !isfinite(height) || width<0 || height<=0 || width>max_width || height>max_height)return 0;
+    x=clamp_pixel(x,12,(float)f->viewport_width-12-width);
+    y=clamp_pixel(y,12,(float)f->viewport_height-12-height);
+    f->draw_text(f->user,sv(s),x,y,color,scale);return height;
+}
+static void CABBIRD_CALL draw_tracking(void *raw,const CabbirdUnityOverlayFrameV1 *f) {
+    Context *c=(Context*)raw;
+    if(!InterlockedCompareExchange(&c->started,0,0) || !f || f->struct_size<sizeof(*f) ||
+       f->viewport_width<200 || f->viewport_height<120 || !f->draw_line || !f->draw_text || !f->measure_text)return;
+    Tracking t;Settings s;
+    if(!TryAcquireSRWLockShared(&c->lock))return;
+    s=c->settings;t=c->tracking;ReleaseSRWLockShared(&c->lock);
+    uint64_t now=GetTickCount64();
+    if(!s.show_targets || !t.count || now<t.sampled_ms || now-t.sampled_ms>TRACK_MAX_AGE_MS ||
+       now<t.revision_ms || now-t.revision_ms>TRACK_MAX_AGE_MS)return;
+    float scale=clamp_pixel((float)f->viewport_height/720.0f,1,1.4f);
+    float list_y=(float)f->viewport_height*0.56f;size_t listed=0;
+    for(size_t i=0;i<t.count;++i) {
+        const Marker *m=&t.markers[i];if((s.special_only && !m->protection) || m->distance2>s.radius*s.radius)continue;
+        if(listed<TRACK_LIST_LIMIT && list_y<(float)f->viewport_height-40) {
+            if(!listed)list_y+=overlay_text(f,t.heading,12,list_y,CABBIRD_RGBA_V1(255,255,255,255),scale)+3;
+            list_y+=overlay_text(f,m->list,12,list_y,m->color,scale)+3;++listed;
+        }
+        float p[2]={0};double depth=0;
+        if(!f->project || !f->project(f->user,m->position,p,&depth) || !isfinite(p[0]) || !isfinite(p[1]) || !isfinite(depth))continue;
+        const float margin=24,r=6;float width=(float)f->viewport_width,height=(float)f->viewport_height;
+        float x=p[0],y=p[1];
+        if(x>=margin && x<=width-margin && y>=margin && y<=height-margin) {
+            f->draw_line(f->user,x,y-r,x+r,y,m->color,2);
+            f->draw_line(f->user,x+r,y,x,y+r,m->color,2);
+            f->draw_line(f->user,x,y+r,x-r,y,m->color,2);
+            f->draw_line(f->user,x-r,y,x,y-r,m->color,2);
+        } else {
+            double dx=(double)x-width/2,dy=(double)y-height/2;
+            double ax=fabs(dx),ay=fabs(dy),factor=1;
+            if(ax>0)factor=fmin(factor,(width/2-margin)/ax);
+            if(ay>0)factor=fmin(factor,(height/2-margin)/ay);
+            x=(float)(width/2+dx*factor);y=(float)(height/2+dy*factor);
+            double length=sqrt(dx*dx+dy*dy);if(!isfinite(length) || length<=0)continue;
+            float ux=(float)(dx/length),uy=(float)(dy/length);
+            float bx=x-12*ux,by=y-12*uy;
+            f->draw_line(f->user,x,y,bx-5*uy,by+5*ux,m->color,2);
+            f->draw_line(f->user,bx-5*uy,by+5*ux,bx+5*uy,by-5*ux,m->color,2);
+            f->draw_line(f->user,bx+5*uy,by-5*ux,x,y,m->color,2);
+        }
+        overlay_text(f,m->label,x+9,y+9,m->color,scale);
+    }
+}
+
+static int json_number(Context *c,CabbirdGenerationHandleV1 doc,const char *key,double *out) {
+    CabbirdGenerationHandleV1 child={0};
+    if(!OK(c->json->object_find(c->json->user,doc,sv(key),&child)))return 0;
+    int ok=OK(c->json->number_value(c->json->user,child,out));c->json->release(c->json->user,child);return ok;
+}
+static int json_optional_toggle(Context *c,CabbirdGenerationHandleV1 doc,const char *key,int *out) {
+    CabbirdGenerationHandleV1 child={0};
+    CabbirdStatusV1 found=c->json->object_find(c->json->user,doc,sv(key),&child);
+    if(found.code==CABBIRD_STATUS_V1_NOT_FOUND)return 1;
+    if(!OK(found))return 0;
+    int32_t value=0;int good=OK(c->json->boolean_value(c->json->user,child,&value));
+    c->json->release(c->json->user,child);
+    if(!good || (value!=0 && value!=1))return 0;
+    *out=value;return 1;
+}
+static int restore(Context *c) {
+    char buf[2048];size_t n=sizeof(buf);uint32_t version=0;
+    CabbirdMutableByteSpanV1 bytes={(uint8_t*)buf,sizeof(buf)};
+    CabbirdStatusV1 r=c->config->read(c->config->user,sv(CONFIG_ID),&version,bytes,&n);
+    if(r.code==CABBIRD_STATUS_V1_NOT_FOUND)return 1;
+    if(!OK(r) || version!=1 || n>sizeof(buf))return 0;
+    CabbirdGenerationHandleV1 doc={0};CabbirdStringViewV1 json={buf,n};
+    if(!OK(c->json->parse(c->json->user,json,&doc)))return 0;
+    /* Schema v1 retains the legacy target field, but it can no longer retarget the sweep. */
+    double target=0,interval=0,batch=0,radius=0;Settings s=c->settings;
+    int good=json_number(c,doc,"targetConfigId",&target) && json_number(c,doc,"intervalMs",&interval) &&
+             json_number(c,doc,"batchLimit",&batch) && json_number(c,doc,"radius",&radius) &&
+             json_optional_toggle(c,doc,"showTargets",&s.show_targets) && json_optional_toggle(c,doc,"specialOnly",&s.special_only);
+    CabbirdGenerationHandleV1 hotkey={0};
+    CabbirdStatusV1 found=c->json->object_find(c->json->user,doc,sv("hotkey"),&hotkey);
+    if(OK(found)) {
+        double key=0;
+        good=good && OK(c->json->number_value(c->json->user,hotkey,&key)) &&
+            isfinite(key) && key>=0 && key<255 && floor(key)==key;
+        if(good)s.hotkey=(uint32_t)key;
+        c->json->release(c->json->user,hotkey);
+    } else if(found.code!=CABBIRD_STATUS_V1_NOT_FOUND)good=0;
+    c->json->release(c->json->user,doc);
+    if(!good || !isfinite(target) || target<0 || target>INT32_MAX || floor(target)!=target ||
+       !isfinite(interval) || interval<250 || interval>10000 || floor(interval)!=interval ||
+       !isfinite(batch) || batch<1 || batch>SWEEP_MAX_BATCH || floor(batch)!=batch)return 0;
+    s.interval_ms=(uint32_t)interval;s.batch=(uint32_t)batch;s.radius=radius;
+    if(!valid_settings(s))return 0;
+    c->settings=s;return 1;
+}
+static int json_integer(Context *c,CabbirdGenerationHandleV1 doc,const char *key,uint32_t min,uint32_t max,uint32_t *out) {
+    double value=0;
+    if(!json_number(c,doc,key,&value) || !isfinite(value) || value<min || value>max || floor(value)!=value)return 0;
+    *out=(uint32_t)value;return 1;
+}
+static int json_point(Context *c,CabbirdGenerationHandleV1 doc,const char *const keys[4],RTPoint *p) {
+    uint32_t map=0;
+    int good=json_integer(c,doc,keys[0],1,INT32_MAX,&map);
+    for(size_t i=0;i<3;++i)if(!json_number(c,doc,keys[i+1],&p->position[i]))good=0;
+    p->map=(int32_t)map;return good && rt_valid_point(p);
+}
+static int restore_roundtrip(Context *c) {
+    char buf[8192];size_t n=sizeof(buf);uint32_t version=0;
+    CabbirdMutableByteSpanV1 bytes={(uint8_t*)buf,sizeof(buf)};
+    CabbirdStatusV1 r=c->config->read(c->config->user,sv(RT_CONFIG_ID),&version,bytes,&n);
+    int legacy=r.code==CABBIRD_STATUS_V1_NOT_FOUND;
+    if(legacy) {
+        /* Host ReadConfig requires a live schema even for a read-only migration source. */
+        static const char legacy_schema[]="{\"type\":\"object\"}";
+        CabbirdGenerationHandleV1 handle={0};
+        CabbirdByteSpanV1 schema={(const uint8_t*)legacy_schema,sizeof(legacy_schema)-1};
+        if(!OK(c->config->register_schema(c->config->user,sv(RT_LEGACY_CONFIG_ID),1,schema,&handle)))return 0;
+        n=sizeof(buf);r=c->config->read(c->config->user,sv(RT_LEGACY_CONFIG_ID),&version,bytes,&n);
+        if(!OK(c->config->unregister_schema(c->config->user,handle)))return 0;
+        if(r.code==CABBIRD_STATUS_V1_NOT_FOUND){c->rt_settings_revision=1;return 1;}
+    }
+    if(!OK(r) || version!=1 || n>sizeof(buf))return 0;
+    CabbirdGenerationHandleV1 doc={0};
+    if(!OK(c->json->parse(c->json->user,(CabbirdStringViewV1){buf,n},&doc)))return 0;
+    RTSettings s={.stay_s=60,.load_s=3};int good=1;
+    if(legacy) {
+        static const char *const keys[2][4]={{"aMap","aX","aY","aZ"},{"bMap","bX","bY","bZ"}};
+        for(size_t i=0;i<2;++i){RTPoint p={0};if(json_point(c,doc,keys[i],&p))s.points[s.count++]=p;}
+        uint32_t load=0;if(json_integer(c,doc,"loadSeconds",1,120,&load))s.load_s=load;
+        /* Old interval/dwell times never define the new per-station stay. */
+    } else {
+        good=json_integer(c,doc,"staySeconds",1,86400,&s.stay_s) && json_integer(c,doc,"loadSeconds",1,120,&s.load_s);
+        CabbirdGenerationHandleV1 list={0};
+        if(OK(c->json->object_find(c->json->user,doc,sv("points"),&list))) {
+            size_t count=0;
+            if(!OK(c->json->array_size(c->json->user,list,&count)) || count>RT_POINT_LIMIT)good=0;
+            else for(size_t i=0;i<count;++i) {
+                CabbirdGenerationHandleV1 item={0};
+                static const char *const keys[]={"mapId","x","y","z"};
+                if(!OK(c->json->array_item(c->json->user,list,i,&item))){good=0;break;}
+                if(!json_point(c,item,keys,&s.points[i]))good=0;
+                c->json->release(c->json->user,item);
+                ++s.count;
+            }
+            c->json->release(c->json->user,list);
+        } else good=0;
+    }
+    c->json->release(c->json->user,doc);
+    if(!good || !rt_valid_settings(&s))return 0;
+    c->rt_settings=s;if(legacy)c->rt_settings_revision=1;return 1;
+}
+/* Shared with export: preserve the binary64 values and the user's point order. */
+static size_t route_json(const RTSettings *s,char *buf,size_t cap) {
+    if(!rt_valid_settings(s))return 0;
+    _locale_t locale=_create_locale(LC_NUMERIC,"C");if(!locale)return 0;
+    size_t used=0;int n=_snprintf_l(buf,cap,"{\"staySeconds\":%u,\"loadSeconds\":%u,\"points\":[",locale,s->stay_s,s->load_s);
+    if(n<0 || (size_t)n>=cap)goto failed;
+    used=(size_t)n;
+    for(size_t i=0;i<s->count;++i) {
+        const RTPoint *p=&s->points[i];if(!rt_valid_point(p))goto failed;
+        n=_snprintf_l(buf+used,cap-used,"%s\n    {\"mapId\":%d,\"x\":%.17g,\"y\":%.17g,\"z\":%.17g}",
+            locale,i?",":"",p->map,p->position[0],p->position[1],p->position[2]);
+        if(n<0 || (size_t)n>=cap-used)goto failed;
+        used+=(size_t)n;
+    }
+    if(used+4>=cap)goto failed;
+    memcpy(buf+used,"\n]}",4);used+=3;_free_locale(locale);return used;
+failed:
+    _free_locale(locale);return 0;
+}
+static int save_roundtrip_now(Context *c) {
+    RTSettings s;uint64_t revision;
+    AcquireSRWLockShared(&c->lock);s=c->rt_settings;revision=c->rt_settings_revision;ReleaseSRWLockShared(&c->lock);
+    char buf[8192];size_t used=route_json(&s,buf,sizeof(buf));
+    int good=used && OK(c->config->write_atomic(c->config->user,sv(RT_CONFIG_ID),1,(CabbirdByteSpanV1){(const uint8_t*)buf,used}));
+    AcquireSRWLockExclusive(&c->lock);if(good)c->rt_saved_revision=revision;else c->save_error=1;ReleaseSRWLockExclusive(&c->lock);
+    if(!good)log_detail(c,"route-settings","write_atomic failed");
+    return good;
+}
+static size_t route_csv(const RTSettings *s,char *buf,size_t cap) {
+    if(!rt_valid_settings(s))return 0;
+    _locale_t locale=_create_locale(LC_NUMERIC,"C");if(!locale)return 0;
+    int n=_snprintf(buf,cap,"index,mapId,x,y,z,staySeconds,loadSeconds\r\n");
+    size_t used=0;if(n<0 || (size_t)n>=cap)goto failed;
+    used=(size_t)n;
+    for(size_t i=0;i<s->count;++i) {
+        const RTPoint *p=&s->points[i];if(!rt_valid_point(p))goto failed;
+        n=_snprintf_l(buf+used,cap-used,"%u,%d,%.17g,%.17g,%.17g,%u,%u\r\n",locale,
+            (unsigned)i+1,p->map,p->position[0],p->position[1],p->position[2],s->stay_s,s->load_s);
+        if(n<0 || (size_t)n>=cap-used)goto failed;
+        used+=(size_t)n;
+    }
+    _free_locale(locale);return used;
+failed:
+    _free_locale(locale);return 0;
+}
+static int export_directory(Context *c,wchar_t folder[4096]) {
+    char directory[4096];size_t size=sizeof(directory);wchar_t root[4096];
+    if(!OK(c->plugin_state->directory(c->plugin_state->user,directory,&size)) || !size || size>sizeof(directory) || directory[size-1])return 0;
+    if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,directory,-1,root,(int)COUNT_OF(root)))return 0;
+    int n=_snwprintf(folder,4096,L"%ls\\exports",root);if(n<0 || n>=4096)return 0;
+    if(CreateDirectoryW(folder,NULL))return 1;
+    if(GetLastError()!=ERROR_ALREADY_EXISTS)return 0;
+    DWORD attributes=GetFileAttributesW(folder);
+    return attributes!=INVALID_FILE_ATTRIBUTES && (attributes&FILE_ATTRIBUTE_DIRECTORY)!=0;
+}
+static int open_export_directory(Context *c) {
+    wchar_t folder[4096],exe[MAX_PATH],command[4608];if(!export_directory(c,folder))return 0;
+    UINT length=GetWindowsDirectoryW(exe,(UINT)COUNT_OF(exe));
+    if(!length || length+14>=COUNT_OF(exe))return 0;
+    wcscat(exe,L"\\explorer.exe");
+    int n=_snwprintf(command,COUNT_OF(command),L"\"%ls\" \"%ls\"",exe,folder);
+    if(n<0 || (size_t)n>=COUNT_OF(command))return 0;
+    STARTUPINFOW startup={0};startup.cb=sizeof(startup);PROCESS_INFORMATION process={0};
+    if(!CreateProcessW(exe,command,NULL,NULL,FALSE,0,NULL,NULL,&startup,&process))return 0;
+    CloseHandle(process.hThread);CloseHandle(process.hProcess);return 1;
+}
+static void export_route_now(Context *c) {
+    LONG action=InterlockedCompareExchange(&c->export_pending,0,0);if(!action)return;
+    if(action==2) {
+        if(!open_export_directory(c)) {
+            AcquireSRWLockExclusive(&c->lock);c->export_result=-2;ReleaseSRWLockExclusive(&c->lock);
+            log_detail(c,"route-export","open directory failed");
+        }
+    } else {
+        RTSettings s;AcquireSRWLockShared(&c->lock);s=c->export_settings;ReleaseSRWLockShared(&c->lock);
+        char data[8192],csv[8192],json[8256],name[96],path[128],detail[256];SYSTEMTIME time;GetLocalTime(&time);
+        _snprintf(name,sizeof(name),"route-%04u%02u%02u-%02u%02u%02u-%03u",time.wYear,time.wMonth,time.wDay,time.wHour,time.wMinute,time.wSecond,time.wMilliseconds);
+        size_t data_size=route_json(&s,data,sizeof(data)),csv_size=route_csv(&s,csv,sizeof(csv));
+        int n=data_size?_snprintf(json,sizeof(json),"{\"schemaVersion\":1,\"data\":%s}\n",data):-1;
+        wchar_t directory[4096];
+        int good=s.count && data_size && csv_size && n>0 && (size_t)n<sizeof(json) && export_directory(c,directory);
+        CabbirdStatusV1 result=status(CABBIRD_STATUS_V1_INVALID_ARGUMENT,NULL);
+        if(good) {
+            _snprintf(path,sizeof(path),"exports/%s.json",name);
+            result=c->storage->write_atomic(c->storage->user,sv(path),(CabbirdByteSpanV1){(const uint8_t*)json,(size_t)n});
+            good=OK(result);
+        }
+        if(good) {
+            _snprintf(path,sizeof(path),"exports/%s.csv",name);
+            result=c->storage->write_atomic(c->storage->user,sv(path),(CabbirdByteSpanV1){(const uint8_t*)csv,csv_size});good=OK(result);
+        }
+        AcquireSRWLockExclusive(&c->lock);
+        c->export_result=good?1:-1;
+        if(good){c->export_count=s.count;copy_string(c->export_name,sizeof(c->export_name),name,strlen(name));}
+        ReleaseSRWLockExclusive(&c->lock);
+        _snprintf(detail,sizeof(detail),"%s points=%u status=%u name=%s",good?"saved":"failed",s.count,result.code,name);log_detail(c,"route-export",detail);
+    }
+    InterlockedExchange(&c->export_pending,0);
+}
+static void commit_roundtrip_settings(Context *c,int wait) {
+    if(!c->rt_settings_pending)return;
+    if(wait)AcquireSRWLockExclusive(&c->lock);else if(!TryAcquireSRWLockExclusive(&c->lock))return;
+    /* Timer edits merge with points changed by Game while Render was contended. */
+    c->rt_settings.stay_s=c->pending_rt_settings.stay_s;
+    c->rt_settings.load_s=c->pending_rt_settings.load_s;
+    ++c->rt_settings_revision;c->save_error=0;c->rt_settings_pending=0;
+    ReleaseSRWLockExclusive(&c->lock);
+    /* Settings edits request a Game-domain stop; Render never mutates the route. */
+    InterlockedIncrement(&c->stop_epoch);InterlockedExchange(&c->command,CMD_STOP);
+}
+static void roundtrip_settings_changed(Context *c,RTSettings s) {
+    if(!rt_valid_settings(&s))return;
+    c->pending_rt_settings=s;c->rt_settings_pending=1;commit_roundtrip_settings(c,0);
+}
+static int save_now(Context *c) {
+    Settings s;uint64_t revision;
+    AcquireSRWLockShared(&c->lock);s=c->settings;revision=c->settings_revision;ReleaseSRWLockShared(&c->lock);
+    char buf[256];int n=_snprintf(buf,sizeof(buf)-1,"{\"targetConfigId\":%u,\"intervalMs\":%u,\"batchLimit\":%u,\"radius\":%.6f,\"showTargets\":%s,\"specialOnly\":%s,\"hotkey\":%u}",0U,s.interval_ms,s.batch,s.radius,s.show_targets?"true":"false",s.special_only?"true":"false",s.hotkey);
+    if(n<0 || (size_t)n>=sizeof(buf))return 0;
+    CabbirdByteSpanV1 bytes={(const uint8_t*)buf,(size_t)n};
+    int good=OK(c->config->write_atomic(c->config->user,sv(CONFIG_ID),1,bytes));
+    AcquireSRWLockExclusive(&c->lock);if(good)c->saved_revision=revision;c->save_error=!good;ReleaseSRWLockExclusive(&c->lock);
+    if(!good)log_detail(c,"settings","write_atomic failed");
+    return good;
+}
+static void CABBIRD_CALL save_task(void *raw,CabbirdGenerationHandleV1 unused) {
+    (void)unused;Context *c=(Context*)raw;
+    if(c->settings_revision!=c->saved_revision)save_now(c);
+    if(c->rt_settings_revision!=c->rt_saved_revision)save_roundtrip_now(c);
+    export_route_now(c);
+    InterlockedExchange(&c->save_pending,0);
+}
+static void request(Context *c,int cmd) {
+    InterlockedIncrement(&c->stop_epoch);InterlockedExchange(&c->command,cmd);
+}
+/* Host dispatches press edges, respects UI capture and owns the generation lease.
+   Input only queues a command; all game access stays in on_update. */
+static void CABBIRD_CALL toggle_hotkey(void *raw,CabbirdGenerationHandleV1 handle,const CabbirdInputSnapshotV1 *snapshot) {
+    (void)handle;Context *c=(Context*)raw;
+    if(!InterlockedCompareExchange(&c->started,0,0) ||
+       InterlockedCompareExchange(&c->capturing_hotkey,0,0) || !snapshot ||
+       (snapshot->capture_flags&(CABBIRD_INPUT_CAPTURE_V1_KEYBOARD|CABBIRD_INPUT_CAPTURE_V1_TEXT)))return;
+    /* Resolve the toggle on Game before changing stop_epoch: cancelling an in-flight
+       batch here could clear mode and turn the intended stop into a restart. */
+    InterlockedExchange(&c->command,CMD_TOGGLE);
+}
+static CabbirdStatusV1 bind_hotkey(Context *c,uint32_t key) {
+    CabbirdGenerationHandleV1 next={0};
+    if(key) {
+        char id[64];_snprintf(id,sizeof(id),"butterfly-sweep.toggle.%u",key);
+        CabbirdHotkeySpecV1 spec={0};spec.struct_size=sizeof(spec);spec.id=sv(id);spec.virtual_key=key;
+        CabbirdStatusV1 r=c->input->register_hotkey(c->input->user,&spec,toggle_hotkey,c,&next);
+        if(!OK(r))return r;
+    }
+    if(c->hotkey.id) {
+        CabbirdStatusV1 r=c->input->release_hotkey(c->input->user,c->hotkey);
+        if(!OK(r) && r.code!=CABBIRD_STATUS_V1_NOT_FOUND) {
+            if(next.id)c->input->release_hotkey(c->input->user,next);
+            return r;
+        }
+    }
+    c->hotkey=next;return status(0,NULL);
+}
+static void commit_settings(Context *c,int wait) {
+    if(!c->settings_pending)return;
+    if(wait)AcquireSRWLockExclusive(&c->lock);
+    else if(!TryAcquireSRWLockExclusive(&c->lock))return;
+    Settings s=c->pending_settings;
+    int sweep_changed=c->settings.interval_ms!=s.interval_ms || c->settings.batch!=s.batch || c->settings.radius!=s.radius;
+    c->settings=s;++c->settings_revision;c->save_error=0;c->settings_pending=0;
+    ReleaseSRWLockExclusive(&c->lock);
+    if(sweep_changed)request(c,CMD_STOP);
+}
+static void settings_changed(Context *c,Settings s) {
+    if(!valid_settings(s))return;
+    c->pending_settings=s;c->settings_pending=1;
+    commit_settings(c,0);
+}
+static void CABBIRD_CALL update(void *raw,double delta) {
+    (void)delta;Context *c=(Context*)raw;
+    InterlockedExchange64(&c->heartbeat_ms,(LONG64)GetTickCount64());InterlockedIncrement64(&c->game_ticks);
+    if(!InterlockedCompareExchange(&c->started,0,0))return;
+    Settings s;RTSettings rs;int dirty;
+    AcquireSRWLockShared(&c->lock);s=c->settings;rs=c->rt_settings;
+    dirty=(c->saved_revision!=c->settings_revision || c->rt_saved_revision!=c->rt_settings_revision) && !c->save_error;ReleaseSRWLockShared(&c->lock);
+    if((dirty || InterlockedCompareExchange(&c->export_pending,0,0)) && InterlockedCompareExchange(&c->save_pending,1,0)==0) {
+        if(!OK(c->scheduler->schedule(c->scheduler->user,100,save_task,c,&c->save_task)))InterlockedExchange(&c->save_pending,0);
+    }
+    int cmd=(int)InterlockedExchange(&c->command,CMD_NONE);
+    if(cmd==CMD_TOGGLE) {
+        if(c->mode || rt_active(&c->roundtrip))cmd=CMD_STOP;
+        else {
+            /* Reopen this plugin's panel so its existing close-to-stop rule holds. */
+            cmd=OK(c->windows->set_open(c->windows->user,c->window,1))?CMD_CONTINUOUS:CMD_NONE;
+        }
+    }
+    if(cmd==CMD_STOP){roundtrip_stop(c,RT_REASON_STOP);c->game.state=ST_IDLE;publish(c);}
+    CabbirdWindowStateV1 ws={0};ws.struct_size=sizeof(ws);
+    if(!OK(c->windows->state(c->windows->user,c->window,&ws)) || !ws.open) {
+        if(c->mode || rt_active(&c->roundtrip)){roundtrip_stop(c,RT_REASON_STOP);c->game.state=ST_IDLE;publish(c);}
+        if(cmd>=CMD_RT_ADD)cmd=CMD_NONE;
+    }
+    ULONGLONG now=GetTickCount64();
+    if(cmd==CMD_CONTINUOUS && ws.open && !rt_active(&c->roundtrip))c->mode=2;
+    Work w={0};w.c=c;w.settings=s;w.trip_settings=rs;w.command=cmd;w.stop_epoch=InterlockedCompareExchange(&c->stop_epoch,0,0);w.player.struct_size=sizeof(w.player);
+    CabbirdStatusV1 player_status=status(CABBIRD_STATUS_V1_NOT_FOUND,NULL);
+    if(ws.open || c->mode || s.show_targets){
+        /* Both host snapshots have a 250ms demand lease, independent of sweep cadence. */
+        (void)c->entities->entity_count(c->entities->user);
+        player_status=c->player->snapshot(c->player->user,&w.player);
+    }
+    if(!ws.open && !c->mode && !s.show_targets && cmd==CMD_NONE){clear_tracking(c);return;}
+    int route_player_ready=!rt_active(&c->roundtrip) || roundtrip_player(c,player_status,&w.player);
+    if(!live_player(player_status,&w.player) || !route_player_ready) {
+        clear_tracking(c);c->row_count=0;c->next_scan=0;c->next_tracking=0;
+        if(!route_player_ready) {
+            c->game.state=ST_PLAYER;c->game.ordinary=0;
+            copy_string(c->game.detail,sizeof(c->game.detail),"no authoritative live player",strlen("no authoritative live player"));
+        } else player_unavailable(c,"no authoritative live player");
+        publish(c);return;
+    }
+    if(c->world_epoch!=w.player.generation || c->player_address!=w.player.entity_id) {
+        clear_tracking(c);c->row_count=0;c->next_scan=0;c->next_tracking=0;
+    }
+    if(cmd==CMD_NONE && now<c->next_scan && (!rt_active(&c->roundtrip) || now<c->rt_next_poll)){refresh_tracking(&w,0);return;}
+    c->rt_next_poll=now+100;
+    w.allow_sweep=cmd!=CMD_NONE || now>=c->next_scan;
+    if(w.allow_sweep)c->next_scan=now+s.interval_ms;
+    if(!ws.open && (cmd==CMD_ONCE || cmd==CMD_CONTINUOUS))w.command=CMD_SCAN;
+    LARGE_INTEGER begin,end;QueryPerformanceCounter(&begin);
+    c->managed_calls=0;InterlockedExchange64(&c->scan_started_ms,(LONG64)GetTickCount64());
+    CabbirdStatusV1 result=c->runtime->with_runtime(c->runtime->user,game_work,&w);
+    QueryPerformanceCounter(&end);double ms=(double)(end.QuadPart-begin.QuadPart)*1000.0/(double)c->timer_frequency.QuadPart;
+    c->game.scan_ms=ms;c->game.managed_calls=c->managed_calls;c->game.finished_ms=GetTickCount64();++c->game.scans;
+    InterlockedExchange64(&c->completed_ms,(LONG64)c->game.finished_ms);InterlockedExchange64(&c->scan_started_ms,0);
+    ++c->profile_samples;c->profile_total_ms+=ms;if(ms>c->profile_max_ms)c->profile_max_ms=ms;
+    c->game.average_ms=c->profile_total_ms/(double)c->profile_samples;c->game.max_ms=c->profile_max_ms;
+    if(c->profile_samples%32==0){char b[192];_snprintf(b,sizeof(b)-1,"samples=%llu avgMs=%.3f maxMs=%.3f rows=%zu",(unsigned long long)c->profile_samples,c->profile_total_ms/(double)c->profile_samples,c->profile_max_ms,c->row_count);b[sizeof(b)-1]=0;log_detail(c,"performance",b);}
+
+    if(!OK(result)){halt(c,ST_BINDING,c->error[0]?c->error:"runtime callback unavailable");c->row_count=0;}
+    refresh_tracking(&w,1);publish(c);
+}
+
+static int button(Context *c,const char *key,const char *fallback,int enabled) {
+    char b[256];text(c,key,fallback,NULL,0,b,sizeof(b));
+    return c->ui->button_enabled(c->ui->user,sv(b),0,0,enabled)!=0;
+}
+static int input_key(const CabbirdInputSnapshotV1 *input,uint32_t key) {
+    return (input->keys[key/8]&(1u<<(key%8)))!=0;
+}
+static void hotkey_name(Context *c,uint32_t key,char *out,size_t cap) {
+    if(!key){text(c,"hotkey.none","Unassigned",NULL,0,out,cap);return;}
+    UINT scan=MapVirtualKeyW(key,MAPVK_VK_TO_VSC_EX);
+    LONG param=(LONG)(((scan&255u)<<16)|((scan&0xff00u)?(1u<<24):0));
+    wchar_t name[64];
+    if(GetKeyNameTextW(param,name,(int)COUNT_OF(name))>0 &&
+       WideCharToMultiByte(CP_UTF8,0,name,-1,out,(int)cap,NULL,NULL)>0)return;
+    char number[16];_snprintf(number,sizeof(number),"%u",key);CabbirdStringViewV1 args[]={sv(number)};
+    text(c,"hotkey.key","Key {0}",args,1,out,cap);
+}
+static void draw_hotkey(Context *c,Settings *s) {
+    if(InterlockedCompareExchange(&c->capturing_hotkey,0,0)) {
+        CabbirdInputSnapshotV1 input={0};input.struct_size=sizeof(input);
+        if(!(c->ui->frame_state(c->ui->user)&CABBIRD_UI_FRAME_V1_WINDOW_FOCUSED))
+            InterlockedExchange(&c->capturing_hotkey,0);
+        else if(OK(c->input->snapshot(c->input->user,&input))) {
+            for(uint32_t key=VK_BACK;key<255;++key) {
+                if(!input_key(&input,key) || input_key(&c->capture_input,key))continue;
+                if(key!=VK_ESCAPE && key!=VK_BACK && !valid_hotkey(key))continue;
+                InterlockedExchange(&c->capturing_hotkey,0);
+                if(key==VK_ESCAPE)break;
+                uint32_t binding=key==VK_BACK?0:key;
+                c->hotkey_error=(binding!=s->hotkey || (binding && !c->hotkey.id)) && !OK(bind_hotkey(c,binding));
+                if(!c->hotkey_error && binding!=s->hotkey){s->hotkey=binding;settings_changed(c,*s);}
+                break;
+            }
+            c->capture_input=input;
+        }
+    }
+    char name[128],label[256];hotkey_name(c,s->hotkey,name,sizeof(name));
+    CabbirdStringViewV1 args[]={sv(name)};
+    text(c,"settings.hotkey","Start/stop hotkey: {0}",args,1,label,sizeof(label));c->ui->text(c->ui->user,sv(label));
+    if(button(c,"hotkey.change","Change hotkey",1)) {
+        int capturing=!InterlockedCompareExchange(&c->capturing_hotkey,0,0);
+        c->capture_input.struct_size=sizeof(c->capture_input);
+        InterlockedExchange(&c->capturing_hotkey,capturing && OK(c->input->snapshot(c->input->user,&c->capture_input)));
+        c->hotkey_error=0;
+    }
+    if(InterlockedCompareExchange(&c->capturing_hotkey,0,0))draw_text(c,"hotkey.capture","Press a key; Backspace clears, Esc cancels");
+    if(c->hotkey_error)draw_text(c,"hotkey.error","Hotkey unavailable or already in use; choose another key");
+}
+static int point_button(Context *c,const char *key,const char *fallback,const char *number,int enabled) {
+    char label[128];CabbirdStringViewV1 args[]={sv(number)};
+    text(c,key,fallback,args,1,label,sizeof(label));
+    return c->ui->button_enabled(c->ui->user,sv(label),0,0,enabled)!=0;
+}
+static void draw_route_export(Context *c,RTSettings s) {
+    int result;uint32_t count;char name[96];
+    if(!TryAcquireSRWLockShared(&c->lock))return;
+    result=c->export_result;count=c->export_count;memcpy(name,c->export_name,sizeof(name));ReleaseSRWLockShared(&c->lock);
+    int idle=!InterlockedCompareExchange(&c->export_pending,0,0);
+    if(button(c,"route.export","Export coordinates",idle && s.count && rt_valid_settings(&s))) {
+        if(TryAcquireSRWLockExclusive(&c->lock)) {
+            c->export_settings=s;c->export_result=0;InterlockedExchange(&c->export_pending,1);
+            ReleaseSRWLockExclusive(&c->lock);
+        }
+    }
+    c->ui->same_line(c->ui->user,0,-1);
+    if(button(c,"route.export-open","Open export folder",idle && name[0]))InterlockedExchange(&c->export_pending,2);
+    if(result==1) {
+        char number[16],line[256];_snprintf(number,sizeof(number),"%u",count);
+        CabbirdStringViewV1 args[]={sv(number),sv(name)};
+        text(c,"route.export-saved","Exported {0} points: {1}.json / .csv",args,2,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
+    } else if(result==-1)draw_text(c,"route.export-error","Export failed; check the log and retry");
+    else if(result==-2)draw_text(c,"route.export-open-error","Could not open the export folder; see the log");
+}
+static void draw_roundtrip(Context *c,RTSettings s,const Model *m,int health) {
+    char label[256],line[512],phase[128],x[48],y[48],z[48],map[48],seconds[48],cycles[48],point[48],count[48];
+    const RTState *r=&m->roundtrip;int active=rt_active(r),edited=0;
+    text(c,"route.stay","Stay at each point (s)",NULL,0,label,sizeof(label));
+    edited|=c->ui->input_uint32(c->ui->user,sv(label),&s.stay_s,1,10);
+    text(c,"roundtrip.load","Load at each point (s)",NULL,0,label,sizeof(label));
+    edited|=c->ui->input_uint32(c->ui->user,sv(label),&s.load_s,1,5);
+    if(edited)roundtrip_settings_changed(c,s);
+    draw_route_export(c,s);
+    int record=!active && !m->mode && !edited && m->map_id>0 && !health;
+    for(uint32_t i=0;i<s.count;++i) {
+        const RTPoint *p=&s.points[i];_snprintf(point,sizeof(point),"%u",i+1);
+        _snprintf(map,sizeof(map),"%d",p->map);_snprintf(x,sizeof(x),"%.1f",p->position[0]);
+        _snprintf(y,sizeof(y),"%.1f",p->position[1]);_snprintf(z,sizeof(z),"%.1f",p->position[2]);
+        CabbirdStringViewV1 args[]={sv(point),sv(map),sv(x),sv(y),sv(z)};
+        text(c,"roundtrip.point","{0} | map {1} | XYZ {2}, {3}, {4}",args,5,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
+        if(point_button(c,"route.delete","Delete {0}",point,record))request(c,CMD_RT_DELETE+(int)i);
+        c->ui->same_line(c->ui->user,0,-1);
+        if(point_button(c,"route.up","Move up {0}",point,record && i>0))request(c,CMD_RT_UP+(int)i);
+        c->ui->same_line(c->ui->user,0,-1);
+        if(point_button(c,"route.down","Move down {0}",point,record && i+1<s.count))request(c,CMD_RT_DOWN+(int)i);
+    }
+    if(button(c,"route.add","Add current position",record && s.count<RT_POINT_LIMIT))request(c,CMD_RT_ADD);
+    int ready=!active && !edited && !health && m->mode!=1 && rt_valid_points(&s,m->map_id) && c->teleport &&
+        c->teleport->teleport && c->teleport->state && c->motion && c->motion->acquire && c->motion->release &&
+        (m->state==ST_READY || m->state==ST_EMPTY);
+    if(button(c,"roundtrip.once","Visit route once",ready))request(c,CMD_RT_ONCE);
+    c->ui->same_line(c->ui->user,0,-1);
+    if(button(c,"roundtrip.loop","Start route loop",ready))request(c,CMD_RT_LOOP);
+    static const char *keys[]={"roundtrip.idle","route.to-point","route.loading","route.staying","roundtrip.done","roundtrip.failed"};
+    static const char *words[]={"Stopped","Going to point","Loading at point","Staying at point","Completed","Stopped by check"};
+    int index=r->phase>=0 && r->phase<(int)COUNT_OF(keys)?r->phase:RT_FAILED;
+    text(c,keys[index],words[index],NULL,0,phase,sizeof(phase));
+    if(active && r->player_wait_since)text(c,"roundtrip.wait-player","Waiting for player snapshot",NULL,0,phase,sizeof(phase));
+    else if(active && r->scan_wait_since)text(c,"roundtrip.wait-scan","Waiting for target snapshot",NULL,0,phase,sizeof(phase));
+    uint64_t waiting=r->player_wait_since?r->player_wait_since:r->scan_wait_since;
+    uint64_t now=active && waiting?waiting:GetTickCount64();
+    uint64_t remaining=active && r->deadline>now?(r->deadline-now+999)/1000:0;
+    _snprintf(seconds,sizeof(seconds),"%llu",(unsigned long long)remaining);_snprintf(cycles,sizeof(cycles),"%llu",(unsigned long long)r->cycles);
+    _snprintf(point,sizeof(point),"%u",r->phase==RT_IDLE?0:r->index+1);_snprintf(count,sizeof(count),"%u",s.count);
+    CabbirdStringViewV1 args[]={sv(phase),sv(point),sv(count),sv(seconds),sv(cycles)};
+    text(c,"roundtrip.status","Route: {0} | point {1}/{2} | {3}s | rounds {4}",args,5,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
+    if(r->phase==RT_FAILED) {
+        static const char *reason_keys[]={"roundtrip.reason-none","roundtrip.reason-stop","roundtrip.reason-map","roundtrip.reason-player","roundtrip.reason-points","roundtrip.reason-scan","roundtrip.reason-special","roundtrip.reason-teleport","roundtrip.reason-timeout","roundtrip.reason-changed","roundtrip.reason-away","roundtrip.reason-reverted","roundtrip.reason-refused"};
+        static const char *reason_words[]={"Check the route","Stopped","Map unknown or different","Player snapshot unavailable","Add at least two distinct points on the current map","A complete fresh scan is required","Special target found: automatic actions stopped","Teleport failed or another request intervened","Teleport confirmation timed out","Settings or player changed","Player left the current point","Game reverted the teleport","Host refused the teleport; see log"};
+        int reason=r->reason>=0 && r->reason<(int)COUNT_OF(reason_keys)?r->reason:RT_REASON_NONE;
+        draw_text(c,reason_keys[reason],reason_words[reason]);
+    }
+    if(m->comparison_ready) {
+        const RTCompare *cmp=&m->comparison;
+        if(cmp->first)draw_text(c,"route.first","First observation at this point");
+        else {
+            _snprintf(x,sizeof(x),"%zu",cmp->same);_snprintf(y,sizeof(y),"%zu",cmp->observed);_snprintf(z,sizeof(z),"%zu",cmp->missing);
+            CabbirdStringViewV1 values[]={sv(x),sv(y),sv(z)};
+            text(c,"roundtrip.comparison","Server UID: same {0} | newly observed {1} | missing UID {2}",values,3,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
+        }
+        if(!cmp->comparable && !cmp->first)draw_text(c,"roundtrip.incomparable","UID samples are not comparable");
+    }
+}
+static void CABBIRD_CALL draw(void *raw,const CabbirdUiServiceV1 *unused) {
+    (void)unused;Context *c=(Context*)raw;
+    if(!InterlockedCompareExchange(&c->started,0,0))return;
+    commit_settings(c,0);commit_roundtrip_settings(c,0);
+    int visible=0;
+    if(!OK(c->windows->begin(c->windows->user,c->window,0,&visible)))return;
+    if(!visible){InterlockedExchange(&c->capturing_hotkey,0);c->windows->end(c->windows->user,c->window);return;}
+    Settings s;RTSettings rs;Model m;int save_error;
+    if(!TryAcquireSRWLockShared(&c->lock)){c->windows->end(c->windows->user,c->window);return;}
+    s=c->settings;rs=c->rt_settings;m=c->published;save_error=c->save_error;ReleaseSRWLockShared(&c->lock);
+    if(c->settings_pending)s=c->pending_settings;
+    if(c->rt_settings_pending){rs.stay_s=c->pending_rt_settings.stay_s;rs.load_s=c->pending_rt_settings.load_s;}
+    uint64_t now=GetTickCount64();
+    uint64_t beat=(uint64_t)InterlockedCompareExchange64(&c->heartbeat_ms,0,0);
+    uint64_t busy=(uint64_t)InterlockedCompareExchange64(&c->scan_started_ms,0,0);
+    uint64_t finished=(uint64_t)InterlockedCompareExchange64(&c->completed_ms,0,0);
+    int health=sweep_health(now,beat,busy,finished,s.interval_ms);
+    draw_text(c,"target.fixed","Fixed targets: three butterflies and three night bats");
+    if(health==1)draw_text(c,"activity.stalled","Game heartbeat stalled - no callback for over 3 seconds");
+    else if(health==2)draw_text(c,"activity.scan-stalled","Scan overdue - the game callback has not completed");
+    else if(busy)draw_text(c,"activity.scanning","Scanning");
+    else if(m.mode && m.pending)draw_text(c,"activity.confirming","Waiting for synchronized death confirmation");
+    else if(m.mode==2 && m.state==ST_PLAYER)draw_text(c,"activity.wait-player","Continuous sweep paused while waiting for the player");
+    else if(m.mode==2 && !m.ordinary)draw_text(c,"activity.waiting","Running - waiting for new targets");
+    else if(m.mode==2)draw_text(c,"activity.running","Running - continuous sweep");
+    else if(m.mode==1)draw_text(c,"activity.batch","Running - clearing this group");
+    else draw_text(c,"activity.stopped","Stopped - scanning only");
+    char a[48],b[48],d[48],e[48],f[48],g[48],line[512],label[256];
+    _snprintf(a,sizeof(a),"%llu",(unsigned long long)InterlockedCompareExchange64(&c->game_ticks,0,0));
+    if(finished)_snprintf(b,sizeof(b),"%.1f",(double)(now>=finished?now-finished:0)/1000.0);else strcpy(b,"-");
+    _snprintf(d,sizeof(d),"%.2f",m.scan_ms);_snprintf(e,sizeof(e),"%u",m.pending);
+    CabbirdStringViewV1 heartbeat[]={sv(a),sv(b),sv(d),sv(e)};
+    text(c,"activity.heartbeat","Game ticks {0} | last scan {1}s ago | {2}ms | pending {3}",heartbeat,4,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
+    int edited=0;
+    text(c,"settings.show-targets","Show targets",NULL,0,label,sizeof(label));
+    edited|=c->ui->checkbox(c->ui->user,sv(label),&s.show_targets);
+    text(c,"settings.special-only","Only special targets",NULL,0,label,sizeof(label));
+    edited|=c->ui->checkbox(c->ui->user,sv(label),&s.special_only);
+    text(c,"settings.radius","Radius (m)",NULL,0,label,sizeof(label));
+    float radius=(float)s.radius;if(c->ui->slider_float(c->ui->user,sv(label),&radius,1,400)){s.radius=radius;edited=1;}
+    text(c,"settings.interval","Scan interval (ms)",NULL,0,label,sizeof(label));
+    edited|=c->ui->input_uint32(c->ui->user,sv(label),&s.interval_ms,250,1000);
+    text(c,"settings.batch","Native calls per scan",NULL,0,label,sizeof(label));
+    edited|=c->ui->input_uint32(c->ui->user,sv(label),&s.batch,1,4);
+    if(edited)settings_changed(c,s);
+    draw_hotkey(c,&s);
+    int ready=!edited && !health && m.scans && !m.pending &&
+        (m.state==ST_READY || m.state==ST_EMPTY || m.state==ST_NO_NEARBY);
+    if(button(c,"action.scan","Scan",1))request(c,CMD_SCAN);
+    c->ui->same_line(c->ui->user,0,-1);
+    if(button(c,"action.once","Clear current group",ready && !m.mode && !rt_active(&m.roundtrip)))request(c,CMD_ONCE);
+    c->ui->same_line(c->ui->user,0,-1);
+    if(button(c,"action.continuous","Continuous",ready && !m.mode && !rt_active(&m.roundtrip)))request(c,CMD_CONTINUOUS);
+    c->ui->same_line(c->ui->user,0,-1);
+    if(button(c,"action.stop","Stop",1))request(c,CMD_STOP);
+    if(button(c,"action.reset","Reset observations",!m.mode && !rt_active(&m.roundtrip)))request(c,CMD_RESET);
+    draw_roundtrip(c,rs,&m,health);
+    static const char *keys[]={"state.idle","state.ready","state.empty","state.special","state.incomplete","state.binding","state.player","state.timeout","state.capacity","state.changed","state.error","state.source-empty","state.no-nearby","state.unsupported"};
+    static const char *fallbacks[]={"Stopped","Ready","No matching live targets","Special target found: sweep stopped","Incomplete target data: sweep stopped","Game binding unavailable","No authoritative player","Server death unconfirmed: sweep stopped","Observation capacity reached: reset counters","Scene, player or target changed: stopped","Native call failed: stopped","Host entity list is empty; stay in the world and scan again","No loaded targets inside this radius; move closer and scan again","Unsupported live target; sweep stopped"};
+    int st=m.state>=0 && m.state<(int)COUNT_OF(keys)?m.state:ST_ERROR;
+    if(st!=ST_IDLE && st!=ST_READY && st!=ST_EMPTY && !(m.mode==2 && st==ST_PLAYER))draw_text(c,keys[st],fallbacks[st]);
+    if((m.state==ST_INCOMPLETE || m.state==ST_UNSUPPORTED) && m.detail[0]){
+        CabbirdStringViewV1 reason[]={sv(m.detail)};
+        text(c,"scan.failure","Scan blocked: {0}",reason,1,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
+    }
+    if(save_error)draw_text(c,"state.save","Settings were not saved; see diagnostics");
+    _snprintf(a,sizeof(a),"%llu",(unsigned long long)m.observed);_snprintf(b,sizeof(b),"%llu",(unsigned long long)m.requested);
+    _snprintf(d,sizeof(d),"%llu",(unsigned long long)m.local_dead);_snprintf(e,sizeof(e),"%llu",(unsigned long long)m.sync_dead);
+    _snprintf(f,sizeof(f),"%llu",(unsigned long long)m.unconfirmed);_snprintf(g,sizeof(g),"%zu",m.ordinary);
+    CabbirdStringViewV1 values[]={sv(a),sv(b),sv(d),sv(e),sv(f),sv(g)};
+    text(c,"stats.summary","Observed {0} | native requests {1} | local deaths {2} | sync deaths {3} | unconfirmed {4} | ordinary now {5}",values,6,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
+    _snprintf(a,sizeof(a),"%u",m.source_count);_snprintf(b,sizeof(b),"%u",m.monster_count);
+    _snprintf(d,sizeof(d),"%u",m.nearby_count);_snprintf(e,sizeof(e),"%zu",m.rows);_snprintf(f,sizeof(f),"%u",m.read_failures);
+    CabbirdStringViewV1 scan_values[]={sv(a),sv(b),sv(d),sv(e),sv(f)};
+    text(c,"scan.summary","Loaded {0} | monsters {1} | in radius {2} | readable {3} | failures {4}",scan_values,5,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
+    if(m.unconfirmed)draw_text(c,"stats.unconfirmed","Some requests lack sync confirmation; scanning continues and those individuals will not be requested again");
+    if(m.state==ST_SPECIAL && m.protected_count){
+        _snprintf(a,sizeof(a),"%.1f",m.protected_position[0]);_snprintf(b,sizeof(b),"%.1f",m.protected_position[1]);_snprintf(d,sizeof(d),"%.1f",m.protected_position[2]);
+        CabbirdStringViewV1 xyz[]={sv(a),sv(b),sv(d)};
+        text(c,"special.position","Special target position: {0}, {1}, {2}",xyz,3,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
+    }
+    if(c->ui->begin_table(c->ui->user,sv("species"),3,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,0)) {
+        for(size_t i=0;i<COUNT_OF(sweep_targets);++i) {
+            const SweepTarget *target=&sweep_targets[i];unsigned normal=0,special=0;
+            for(size_t j=0;j<m.species_count;++j)if(m.species[j].config==(uint32_t)target->config_id){normal=m.species[j].ordinary;special=m.species[j].special;break;}
+            c->ui->table_next_row(c->ui->user);c->ui->table_next_column(c->ui->user);c->ui->text(c->ui->user,sv(target->name));
+            c->ui->table_next_column(c->ui->user);_snprintf(line,sizeof(line),"%d",target->config_id);c->ui->text(c->ui->user,sv(line));
+            c->ui->table_next_column(c->ui->user);_snprintf(a,sizeof(a),"%u",normal);_snprintf(b,sizeof(b),"%u",special);
+            CabbirdStringViewV1 counts[]={sv(a),sv(b)};text(c,"table.count","Ordinary {0} / special {1}",counts,2,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
+        }
+        c->ui->end_table(c->ui->user);
+    }
+    c->windows->end(c->windows->user,c->window);
+}
+
+static const void *query(const CabbirdHostApiV1 *h,const char *id,size_t size) {
+    const void *p=NULL;if(!OK(h->query_service(h->host_context,sv(id),1,&p)) || !p)return NULL;
+    const uint32_t *prefix=(const uint32_t*)p;
+    return prefix[0]>=size && prefix[1]>=1?p:NULL;
+}
+static CabbirdStatusV1 CABBIRD_CALL load(const CabbirdHostApiV1 *h,void **out) {
+    if(!out)return status(CABBIRD_STATUS_V1_INVALID_ARGUMENT,"missing context output");
+    *out=NULL;
+    if(!h || h->struct_size<sizeof(*h) || h->api_major!=1 || !h->query_service)return status(1,"invalid host API");
+    Context *c=(Context*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(Context));
+    if(!c)return status(5,"context allocation failed");
+    InitializeSRWLock(&c->lock);QueryPerformanceFrequency(&c->timer_frequency);
+    c->core=query(h,CABBIRD_CORE_SERVICE_V1_ID,sizeof(*c->core));
+    c->ui=query(h,CABBIRD_UI_SERVICE_V1_ID,sizeof(*c->ui));
+    c->windows=query(h,CABBIRD_WINDOW_SERVICE_V1_ID,sizeof(*c->windows));
+    c->input=query(h,CABBIRD_INPUT_SERVICE_V1_ID,sizeof(*c->input));
+    c->player=query(h,CABBIRD_UNITY_PLAYER_SERVICE_V1_ID,sizeof(*c->player));
+    c->teleport=query(h,CABBIRD_UNITY_PLAYER_TELEPORT_SERVICE_V1_ID,sizeof(*c->teleport));
+    c->motion=query(h,CABBIRD_UNITY_PLAYER_MOTION_SERVICE_V1_ID,sizeof(*c->motion));
+    c->entities=query(h,CABBIRD_UNITY_ENTITIES_SERVICE_V1_ID,sizeof(*c->entities));
+    c->overlay=query(h,CABBIRD_UNITY_OVERLAY_SERVICE_V1_ID,sizeof(*c->overlay));
+    c->runtime=query(h,CABBIRD_IL2CPP_SERVICE_V1_ID,sizeof(*c->runtime));
+    c->config=query(h,CABBIRD_CONFIG_SERVICE_V1_ID,sizeof(*c->config));
+    c->storage=query(h,CABBIRD_STORAGE_SERVICE_V1_ID,sizeof(*c->storage));
+    c->plugin_state=query(h,CABBIRD_PLUGIN_STATE_SERVICE_V1_ID,sizeof(*c->plugin_state));
+    c->json=query(h,CABBIRD_JSON_SERVICE_V1_ID,sizeof(*c->json));
+    c->scheduler=query(h,CABBIRD_SCHEDULER_SERVICE_V1_ID,sizeof(*c->scheduler));
+    c->localization=query(h,CABBIRD_LOCALIZATION_SERVICE_V1_ID,sizeof(*c->localization));
+    if(!c->core || !c->core->log || !c->core->read_memory || !c->ui || !c->ui->text ||
+       !c->ui->frame_state || !c->ui->checkbox || !c->ui->input_uint32 || !c->ui->slider_float || !c->ui->button_enabled || !c->ui->same_line ||
+       !c->ui->begin_table || !c->ui->end_table || !c->ui->table_next_row || !c->ui->table_next_column ||
+       !c->windows || !c->windows->register_window || !c->windows->release_window || !c->windows->state || !c->windows->set_open || !c->windows->begin || !c->windows->end ||
+       !c->input || !c->input->register_hotkey || !c->input->release_hotkey || !c->input->snapshot ||
+       !c->player || !c->player->snapshot || !c->entities || !c->entities->generation || !c->entities->entity_count || !c->entities->entity_at ||
+       !c->overlay || !c->overlay->subscribe || !c->overlay->unsubscribe ||
+       !c->runtime || !c->runtime->with_runtime || !c->config || !c->config->register_schema || !c->config->unregister_schema || !c->config->read || !c->config->write_atomic ||
+       !c->storage || !c->storage->write_atomic || !c->plugin_state || !c->plugin_state->directory ||
+       !c->json || !c->json->parse || !c->json->release || !c->json->object_find || !c->json->number_value || !c->json->boolean_value || !c->json->array_size || !c->json->array_item ||
+       !c->scheduler || !c->scheduler->schedule || !c->scheduler->cancel || !c->localization || !c->localization->translate) {
+        HeapFree(GetProcessHeap(),0,c);return status(2,"required public service unavailable");
+    }
+    static const char schema[]="{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"targetConfigId\",\"intervalMs\",\"batchLimit\",\"radius\"],\"properties\":{\"targetConfigId\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":2147483647},\"intervalMs\":{\"type\":\"integer\",\"minimum\":250,\"maximum\":10000},\"batchLimit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":16},\"radius\":{\"type\":\"number\",\"minimum\":1,\"maximum\":400},\"showTargets\":{\"type\":\"boolean\",\"default\":true},\"specialOnly\":{\"type\":\"boolean\",\"default\":false},\"hotkey\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":254,\"default\":119}}}";
+    CabbirdByteSpanV1 b={(const uint8_t*)schema,sizeof(schema)-1};
+    CabbirdStatusV1 r=c->config->register_schema(c->config->user,sv(CONFIG_ID),1,b,&c->schema);
+    if(!OK(r)){HeapFree(GetProcessHeap(),0,c);return r;}
+    static const char rt_schema[]="{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"staySeconds\",\"loadSeconds\",\"points\"],\"properties\":{\"staySeconds\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":86400,\"default\":60},\"loadSeconds\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":120,\"default\":3},\"points\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"mapId\",\"x\",\"y\",\"z\"],\"properties\":{\"mapId\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":2147483647},\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},\"z\":{\"type\":\"number\"}}}}}}";
+    CabbirdByteSpanV1 rb={(const uint8_t*)rt_schema,sizeof(rt_schema)-1};
+    r=c->config->register_schema(c->config->user,sv(RT_CONFIG_ID),1,rb,&c->rt_schema);
+    if(!OK(r)){c->config->unregister_schema(c->config->user,c->schema);HeapFree(GetProcessHeap(),0,c);return r;}
+    c->rt_settings=(RTSettings){.stay_s=60,.load_s=3};
+    if(!restore_roundtrip(c))log_detail(c,"route-settings","invalid saved settings; defaults restored without starting");
+    sweep_catalog_defaults(&c->catalog);
+    c->settings=(Settings){750,4,400,1,0,VK_F8};
+    if(!restore(c))log_detail(c,"settings","invalid saved settings; defaults restored without starting");
+    tracking_words(c);
+    *out=c;return status(0,NULL);
+}
+static CabbirdStatusV1 CABBIRD_CALL start(void *raw) {
+    Context *c=(Context*)raw;char title[256];text(c,"window.title","Butterfly Sweep",NULL,0,title,sizeof(title));
+    CabbirdWindowSpecV1 s={0};s.struct_size=sizeof(s);s.id=sv("butterfly-sweep");s.title=sv(title);
+    s.initial_width=790;s.initial_height=540;s.minimum_width=400;s.minimum_height=200;s.maximum_width=8192;s.maximum_height=8192;s.default_open=1;
+    CabbirdStatusV1 r=c->windows->register_window(c->windows->user,&s,&c->window);
+    if(!OK(r))return r;
+    r=c->overlay->subscribe(c->overlay->user,draw_tracking,c,&c->subscription);
+    if(!OK(r)){c->windows->release_window(c->windows->user,c->window);c->window.id=0;return r;}
+    c->hotkey_error=!OK(bind_hotkey(c,c->settings.hotkey));
+    if(c->hotkey_error)log_detail(c,"hotkey","registration failed; change the binding in the panel");
+    InterlockedExchange(&c->started,1);return r;
+}
+static CabbirdStatusV1 CABBIRD_CALL stop(void *raw,uint32_t deadline) {
+    (void)deadline;Context *c=(Context*)raw;InterlockedExchange(&c->started,0);request(c,CMD_STOP);c->mode=0;
+    CabbirdStatusV1 result=bind_hotkey(c,0);
+    InterlockedExchange(&c->capturing_hotkey,0);
+    if(c->subscription.id) {
+        CabbirdStatusV1 r=c->overlay->unsubscribe(c->overlay->user,c->subscription);
+        if(OK(r) || r.code==CABBIRD_STATUS_V1_NOT_FOUND)c->subscription.id=0;else result=r;
+    }
+    commit_settings(c,1);commit_roundtrip_settings(c,1);roundtrip_stop(c,RT_REASON_STOP);
+    if(!release_route_hold(c))result=status(CABBIRD_STATUS_V1_FAILED,"route movement hold release failed");
+    clear_tracking(c);
+    if(InterlockedCompareExchange(&c->save_pending,0,0))c->scheduler->cancel(c->scheduler->user,c->save_task);
+    InterlockedExchange(&c->export_pending,0);
+    if(c->settings_revision!=c->saved_revision && !save_now(c))result=status(5,"settings flush failed");
+    if(c->rt_settings_revision!=c->rt_saved_revision && !save_roundtrip_now(c))result=status(5,"roundtrip settings flush failed");
+    if(c->window.id){CabbirdStatusV1 r=c->windows->release_window(c->windows->user,c->window);if(!OK(r) && r.code!=CABBIRD_STATUS_V1_NOT_FOUND)result=r;else c->window.id=0;}
+    if(c->schema.id){CabbirdStatusV1 r=c->config->unregister_schema(c->config->user,c->schema);if(!OK(r) && r.code!=CABBIRD_STATUS_V1_NOT_FOUND)result=r;else c->schema.id=0;}
+    if(c->rt_schema.id){CabbirdStatusV1 r=c->config->unregister_schema(c->config->user,c->rt_schema);if(!OK(r) && r.code!=CABBIRD_STATUS_V1_NOT_FOUND)result=r;else c->rt_schema.id=0;}
+    return result;
+}
+static void CABBIRD_CALL unload(void *raw) {if(raw)HeapFree(GetProcessHeap(),0,raw);}
+CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1 *d) {
+    if(!d || d->struct_size<sizeof(*d) || d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return status(1,"invalid plugin descriptor");
+    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.5.4");
+    d->on_load=load;d->on_start=start;d->on_stop=stop;d->on_unload=unload;d->on_update=update;d->on_draw=draw;
+    return status(0,NULL);
+}
