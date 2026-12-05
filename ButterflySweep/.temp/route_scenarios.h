@@ -98,12 +98,17 @@ static void roundtrip_abi_scenarios(void){
  ctx=route_open();route_start(ctx,"Start route loop");route_delay(ctx);route_delay(ctx);assert(teleport_submissions==1);
  for(unsigned visit=1;visit<=6;++visit){
   unsigned station=visit%3;units[0].server=visit==5?304:visit==6?0:101+station*100;
+   if(visit==6) {
+    assert(strstr(rendered,"Route: Waiting here for new targets")&&teleport_submissions==5);
+    route_tick(ctx);assert(teleport_submissions==5);
+    units[0].uid=901;route_tick(ctx);assert(teleport_submissions==6&&submitted_requests[5].position[0]==0);
+   }
   route_arrive(ctx);assert(strstr(rendered,"Loading at point"));route_delay(ctx);
   if(visit<3)assert(strstr(rendered,"First observation at this point")&&!strstr(rendered,"newly observed"));
   else if(visit<5)assert(strstr(rendered,"same 1 | newly observed 0 | missing UID 0"));
   else if(visit==5)assert(strstr(rendered,"same 0 | newly observed 1 | missing UID 0"));
   else assert(strstr(rendered,"missing UID 1")&&strstr(rendered,"UID samples are not comparable"));
-  if(visit<6){unsigned before=teleport_submissions;assert(submitted_requests[before-1].position[0]==station*10);route_delay(ctx);assert(teleport_submissions==before+1);}
+  if(visit<6){unsigned before=teleport_submissions;assert(submitted_requests[before-1].position[0]==station*10);route_delay(ctx);assert(teleport_submissions==before+(visit<5));}
  }
  assert(strstr(rendered,"rounds 2")&&!kills);press(ctx,"Stop",1);plugin.on_update(ctx,0.016);close_(ctx);
  /* Scene cache NOT_FOUND does not mean the host counter reset to sequence 1. */

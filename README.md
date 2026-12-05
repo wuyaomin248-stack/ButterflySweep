@@ -1,6 +1,6 @@
 # 蓝色星原捉蝶 Mod · ButterflySweep
 
-**适用游戏：《蓝色星原》（Azur Promilia）。** 基于 **Cabbird 1.2.0 公开 C ABI** 的普通蝶清场、目标追踪与多点巡回插件，当前版本 **0.5.4**。适用于 Windows x64；宿主需要兼容正在运行的游戏客户端。
+**适用游戏：《蓝色星原》（Azur Promilia）。** 基于 **Cabbird 1.2.0 公开 C ABI** 的普通蝶清场、目标追踪与多点巡回插件，当前版本 **0.5.5**。适用于 Windows x64；宿主需要兼容正在运行的游戏客户端。
 
 [下载安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/latest) · [完整使用说明](ButterflySweep/README.md) · [许可证](LICENSE)
 
@@ -10,6 +10,12 @@
 - 软件按“现状”提供，不承诺功能、兼容性、稳定性、使用收益或账号安全。游戏更新可能导致插件失效；使用可能引起崩溃、数据损失或账号处罚。
 - 使用者应自行了解并遵守适用法律法规、游戏用户协议及运营规则，自行判断并承担使用风险。在适用法律允许的范围内，作者及贡献者不对使用或无法使用本项目造成的损失承担责任。
 - 本声明不限制 AGPL-3.0-only 赋予的权利，也不排除适用法律规定不得排除的责任。
+
+## 0.5.5 更新：两轮后原地等目标
+
+循环完成两整轮、末点加载与停留结束后，角色留在末点等待；等待期间只扫描，不清理、不传送。新鲜完整扫描发现当前半径内出现等待开始时未在场且尚未提交清理的存活普通白名单目标后，从首点继续下一批两轮。旧个体、UID 暂时缺失、尸体、半径外和已提交目标不触发恢复，也不按固定时间自动重启。
+
+等待保留原持续清理意图与移动暂停；需要手动移动时先停止。停止、快捷键、关闭面板、换玩家/地图或发现特殊目标会结束自动恢复；等待状态不保存，重载后保持停止。
 
 ## 功能
 
@@ -24,7 +30,7 @@
 
 ## 下载与安装
 
-打开 [Releases](https://github.com/wuyaomin248-stack/ButterflySweep/releases)，下载 `ButterflySweep-0.5.4-with-route.zip`。GitHub 自动生成的 “Source code” 文件是源码，不是安装包。
+打开 [Releases](https://github.com/wuyaomin248-stack/ButterflySweep/releases)，下载 `ButterflySweep-0.5.5-with-route.zip`。GitHub 自动生成的 “Source code” 文件是源码，不是安装包。
 
 1. 在 Cabbird 中停用旧版 ButterflySweep，或正常退出游戏。
 2. 解压安装包，将 `plugins/ButterflySweep/` 合并到自己的 Cabbird 资源目录中的 `plugins/ButterflySweep/`。
@@ -34,18 +40,18 @@
 
 新录入路线的默认时间为每点停留 **60 秒**、加载 **3 秒**；示例路线使用上面的 5 秒/5 秒配置。
 
-安装包同时附带完整对应源码 `source-0.5.4.zip`、AGPL 许可证、安装说明和文件校验值。发布页另提供独立源码包及 `SHA256SUMS.txt`。
+安装包同时附带完整对应源码 `source-0.5.5.zip`、AGPL 许可证、安装说明和文件校验值。发布页另提供独立源码包及 `SHA256SUMS.txt`。
 
 在 PowerShell 中校验下载的安装包：
 
 ```powershell
-Get-FileHash .\ButterflySweep-0.5.4-with-route.zip -Algorithm SHA256
+Get-FileHash .\ButterflySweep-0.5.5-with-route.zip -Algorithm SHA256
 ```
 
-0.5.4 安装包 SHA256：
+0.5.5 安装包 SHA256：
 
 ```text
-7f533e193ea1f1e9602d840150dc24ba64a7bf1845fce75eac956381f9697c08
+53016c7e1ba865c5037cf283012cf6f7eb27633f4e24974f49723b98115c78fb
 ```
 
 ## 分享路线
@@ -67,13 +73,13 @@ python -m pip install pefile
 python ButterflySweep/build.py
 ```
 
-产物在 `ButterflySweep/out/ButterflySweep/`。构建会执行严格编译、策略与巡回状态测试、真实 DLL 公开 ABI 测试、热键/停止交错/设置争锁/快照恢复/坐标导出回归，以及 PE、107 条本地化消息和服务能力检查；默认不安装、不连接游戏。
+产物在 `ButterflySweep/out/ButterflySweep/`。构建会执行严格编译、策略与巡回状态测试、真实 DLL 公开 ABI 测试、热键/停止交错/设置争锁/快照恢复/坐标导出回归，以及 PE、109 条本地化消息和服务能力检查；默认不安装、不连接游戏。
 
 `ButterflySweep/.temp/` 中已纳入版本管理的 C/H/Python 文件是现有构建使用的离线测试输入，应与源码一起保留。生成的可执行文件、DLL、测试数据和日志不提交。
 
 ## 验证范围
 
-0.5.4 已通过离线回归及本地宿主加载核对。完整实机循环收益、特殊个体保护正例、导出按钮及打开目录的界面操作仍需分别验收；离线测试通过不代表这些实机项目已经通过。
+0.5.5 已通过完整离线回归及发布包校验；本次发布未安装或进行游戏内操作。两轮后等待/新目标出现恢复、完整实机循环收益、特殊个体保护正例及导出按钮操作仍需分别验收。
 
 ## 许可与来源
 

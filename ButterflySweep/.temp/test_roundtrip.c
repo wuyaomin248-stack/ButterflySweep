@@ -44,6 +44,25 @@ int main(void) {
         rt_loaded(&r,now+3000);assert(!rt_advance(&r,now+62999));
         assert(rt_advance(&r,now+63000));assert(r.index==(i+1)%3&&r.cycles==(i==2?1u:0u));
     }
+    /* Every second full terminal stay waits at the last point; time alone never resumes. */
+    for(unsigned i=3;i<6;++i) {
+        uint64_t now=1000+(uint64_t)i*70000;
+        rt_arrived(&r,now,20+i);rt_loaded(&r,now+3000);
+        assert(!rt_advance(&r,now+62999));
+        int advanced=rt_advance(&r,now+63000);
+        assert(advanced==(i<5));
+    }
+    assert(r.phase==RT_WAIT_TARGET&&r.index==2&&r.cycles==2&&rt_active(&r)&&!rt_moving(&r));
+    assert(!rt_advance(&r,UINT64_MAX)&&r.phase==RT_WAIT_TARGET&&r.cycles==2);
+    assert(rt_resume(&r)&&r.phase==RT_TO_POINT&&r.index==0&&!r.request_submitted&&r.cycles==2);
+    assert(!rt_resume(&r));
+    for(unsigned i=6;i<12;++i) {
+        uint64_t now=1000+(uint64_t)i*70000;
+        rt_arrived(&r,now,20+i);rt_loaded(&r,now+3000);
+        assert(rt_advance(&r,now+63000)==(i<11));
+    }
+    assert(r.phase==RT_WAIT_TARGET&&r.cycles==4&&r.index==2);
+    rt_end(&r,RT_REASON_STOP);assert(!rt_active(&r)&&!rt_resume(&r));
     rt_begin(&r,&s,0,44,9,100,0);rt_submitted(&r,100,1,42,a);
     assert(rt_result(&r,10100,1,43,0,44,a,1,a)==-1&&r.reason==RT_REASON_TIMEOUT);
     rt_begin(&r,&s,0,44,9,100,0);rt_submitted(&r,100,0,0,a);

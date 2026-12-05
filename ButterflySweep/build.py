@@ -25,7 +25,7 @@ def main() -> None:
     sources = [ROOT / name for name in ('plugin.c', 'tests/test_policy.c', 'tests/test_plugin.c',
                '.temp/test_roundtrip.c', '.temp/test_hotkeys.c', '.temp/test_roundtrip_stop.c',
                '.temp/test_tracking_settings_queue.c', '.temp/test_route_arrival_clock.c', '.temp/test_route_player_wait.c',
-               '.temp/test_route_motion.c', '.temp/test_route_scan_wait.c', '.temp/test_route_export.c')]
+               '.temp/test_route_motion.c', '.temp/test_route_scan_wait.c', '.temp/test_route_export.c', 'tests/test_route_target_wait.c')]
     inputs = {ROOT / name for name in ('build.py', 'verify_package.py', 'manifest.json', 'targets.json', 'README.md', '.temp/verify_route_export.py')}
     inputs.update((ROOT / 'locales').glob('*.json'))
     for source in sources:
@@ -89,6 +89,11 @@ def main() -> None:
                     '-I', str(args.sdk), str(ROOT / '.temp/test_tracking_settings_queue.c'),
                     '-o', str(queue_test), '-lkernel32', '-luser32'], check=True)
     subprocess.run([str(queue_test)], check=True)
+    target_wait_test = ROOT / 'out/test_route_target_wait.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
+                    '-I', str(args.sdk), str(ROOT / 'tests/test_route_target_wait.c'),
+                    '-o', str(target_wait_test), '-lkernel32'], check=True)
+    subprocess.run([str(target_wait_test), str(out / 'plugin.dll')], check=True)
     export_test = ROOT / '.temp/test_route_export.exe'
     subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
                     '-I', str(args.sdk), str(ROOT / '.temp/test_route_export.c'),
@@ -108,7 +113,7 @@ def main() -> None:
     print(json.dumps({'package': str(out), 'dll_sha256': compiled_sha,
                       'dll_bytes': binary.stat().st_size, 'policy_tests': 'passed', 'route_state_tests': 'passed',
                       'public_abi_scenarios': 'passed', 'hotkey_abi_scenarios': 'passed',
-                      'stop_interleaving': 'passed', 'settings_contention': 'passed', 'arrival_clock': 'passed', 'transient_player_wait': 'passed', 'route_motion_hold': 'passed', 'transient_scan_wait': 'passed', 'route_export': 'passed',
+                      'stop_interleaving': 'passed', 'settings_contention': 'passed', 'arrival_clock': 'passed', 'transient_player_wait': 'passed', 'route_motion_hold': 'passed', 'transient_scan_wait': 'passed', 'route_export': 'passed', 'two_round_target_wait': 'passed',
                       'build_input_count': len(before), 'build_inputs_unchanged': True,
                       'source_sha256': {Path(name).relative_to(ROOT).as_posix(): digest for name, digest in before.items()
                                         if Path(name).is_relative_to(ROOT)}, 'package_checks': checks}, indent=2))

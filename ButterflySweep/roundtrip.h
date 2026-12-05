@@ -12,7 +12,7 @@
 
 typedef struct RTPoint { int32_t map; double position[3]; } RTPoint;
 typedef struct RTSettings { uint32_t stay_s, load_s, count; RTPoint points[RT_POINT_LIMIT]; } RTSettings;
-enum { RT_IDLE, RT_TO_POINT, RT_LOAD_POINT, RT_STAY_POINT, RT_DONE, RT_FAILED };
+enum { RT_IDLE, RT_TO_POINT, RT_LOAD_POINT, RT_STAY_POINT, RT_DONE, RT_FAILED, RT_WAIT_TARGET };
 enum { RT_REASON_NONE, RT_REASON_STOP, RT_REASON_MAP, RT_REASON_PLAYER, RT_REASON_POINTS,
        RT_REASON_SCAN, RT_REASON_SPECIAL, RT_REASON_TELEPORT, RT_REASON_TIMEOUT, RT_REASON_CHANGED, RT_REASON_AWAY, RT_REASON_REVERTED, RT_REASON_REFUSED };
 typedef struct RTState {
@@ -48,7 +48,7 @@ static int rt_valid_points(const RTSettings *s,int32_t map) {
     }
     return distinct;
 }
-static int rt_active(const RTState *r) { return r->phase>=RT_TO_POINT && r->phase<=RT_STAY_POINT; }
+static int rt_active(const RTState *r) { return (r->phase>=RT_TO_POINT && r->phase<=RT_STAY_POINT) || r->phase==RT_WAIT_TARGET; }
 static int rt_moving(const RTState *r) { return r->phase==RT_TO_POINT; }
 static int rt_due(const RTState *r,uint64_t now) { return now>=r->deadline; }
 static void rt_end(RTState *r,int reason) { r->phase=reason==RT_REASON_STOP?RT_IDLE:RT_FAILED;r->reason=reason; }
@@ -94,9 +94,14 @@ static int rt_advance(RTState *r,uint64_t now) {
     if(r->index+1==r->settings.count) {
         ++r->cycles;
         if(!r->loop){r->phase=RT_DONE;return 0;}
+        if(r->cycles%2u==0){r->phase=RT_WAIT_TARGET;r->deadline=0;r->request_submitted=0;return 0;}
         r->index=0;
     } else ++r->index;
     r->phase=RT_TO_POINT;r->request_submitted=0;return 1;
+}
+static int rt_resume(RTState *r) {
+    if(r->phase!=RT_WAIT_TARGET)return 0;
+    r->index=0;r->phase=RT_TO_POINT;r->request_submitted=0;return 1;
 }
 /* Only server UIDs participate; entity addresses/IDs and unit fallback UIDs do not. */
 static RTCompare rt_compare(const uint64_t *before,size_t nb,const uint64_t *after,size_t na,int complete) {

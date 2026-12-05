@@ -116,6 +116,8 @@ typedef struct Context {
     int rt_settings_pending, rt_resume_continuous;
     int32_t rt_current_map;
     RTHistory rt_history[RT_POINT_LIMIT];
+    SweepRow rt_wait_rows[SWEEP_MAX_ROWS];
+    size_t rt_wait_count;
     uint64_t rt_after[RT_UID_LIMIT];
     size_t rt_after_count;
     int rt_after_complete, rt_comparison_ready;
@@ -648,7 +650,7 @@ static void roundtrip_capture(Context *c) {
     memcpy(h->uids,c->rt_after,h->count*sizeof(h->uids[0]));
 }
 /* Runs only after this tick's complete phenotype scan. No sleep, I/O, or retry queue. */
-static int roundtrip_drive(Work *w,const CabbirdIl2CppApiV1 *a,uint64_t now,uint64_t revision) {
+static int roundtrip_drive(Work *w,const CabbirdIl2CppApiV1 *a,uint64_t now,uint64_t revision,const SweepPlan *plan) {
     Context *c=w->c;RTState *r=&c->roundtrip;
     int starting=w->command==CMD_RT_ONCE || w->command==CMD_RT_LOOP;
     if(starting) {
@@ -714,11 +716,38 @@ static int roundtrip_drive(Work *w,const CabbirdIl2CppApiV1 *a,uint64_t now,uint
         if(c->rt_resume_continuous)c->mode=2;
         return 1;
     }
+    if(r->phase==RT_WAIT_TARGET) {
+        /* An unchanged snapshot, an existing individual or an old request is not an appearance. */
+        if(revision==r->arrival_revision)return 0;
+        for(size_t i=0;i<plan->count;++i) {
+            const SweepRow *row=&c->rows[plan->indices[i]];Seen *seen=track(c,row);
+            if(!seen || seen->requested || row->local_dead || row->sync_dead)continue;
+            int existed=0;
+            for(size_t j=0;j<c->rt_wait_count;++j) {
+                const SweepRow *before=&c->rt_wait_rows[j];
+                if(sweep_same_individual(before,row) ||
+                   ((!before->server_uid || !row->server_uid) && before->config_id==row->config_id && before->unit_uid==row->unit_uid)) {
+                    existed=1;break;
+                }
+            }
+            if(existed)continue;
+            char message[192];_snprintf(message,sizeof(message),"new ordinary target config=%d serverUid=%llu unitUid=%llu; next two rounds",
+                row->config_id,(unsigned long long)row->server_uid,(unsigned long long)row->unit_uid);
+            log_detail(c,"route-target-resumed",message);
+            if(rt_resume(r))roundtrip_submit(w,a,now,r->settings.points[0].position);
+            return 0;
+        }
+        return 0;
+    }
     if(r->phase==RT_STAY_POINT) {
         if(!rt_due(r,now))return 1;
         roundtrip_capture(c);c->mode=0;
         if(rt_advance(r,now))roundtrip_submit(w,a,now,r->settings.points[r->index].position);
-        else c->rt_resume_continuous=0;
+        else if(r->phase==RT_WAIT_TARGET) {
+            r->arrival_revision=revision;c->rt_wait_count=plan->count;
+            for(size_t i=0;i<plan->count;++i)c->rt_wait_rows[i]=c->rows[plan->indices[i]];
+            log_detail(c,"route-target-wait","two full rounds complete; scanning only at the last point");
+        } else c->rt_resume_continuous=0;
     }
     return 0;
 }
@@ -834,7 +863,7 @@ static CabbirdStatusV1 CABBIRD_CALL game_work(void *raw,const CabbirdIl2CppApiV1
     if(!complete){halt(c,ST_INCOMPLETE,first_failure[0]?first_failure:"incomplete entity scan");
         if(rt_active(&c->roundtrip) || w->command==CMD_RT_ONCE || w->command==CMD_RT_LOOP)roundtrip_stop(c,RT_REASON_SCAN);
         return status(0,NULL);}
-    if(!count){
+    if(!count && c->roundtrip.phase!=RT_WAIT_TARGET){
         if(rt_active(&c->roundtrip) || w->command==CMD_RT_ONCE || w->command==CMD_RT_LOOP)roundtrip_stop(c,RT_REASON_SCAN);
         c->game.ordinary=0;
         if(c->mode==2){c->game.state=ST_SOURCE_EMPTY;c->game.detail[0]=0;}
@@ -894,7 +923,7 @@ static CabbirdStatusV1 CABBIRD_CALL game_work(void *raw,const CabbirdIl2CppApiV1
             log_detail(c,"route-scan-resumed","fresh complete revision; route and prior continuous intent retained");
         }
     }
-    if(!roundtrip_drive(w,a,now,revision))return status(0,NULL);
+    if(!roundtrip_drive(w,a,now,revision,&plan))return status(0,NULL);
     if(c->mode==1 && !c->baseline_started) {
         c->baseline_count=0;
         for(size_t i=0;i<plan.count;++i)c->baseline[c->baseline_count++]=c->rows[plan.indices[i]];
@@ -1558,15 +1587,16 @@ static void draw_roundtrip(Context *c,RTSettings s,const Model *m,int health) {
     if(button(c,"roundtrip.once","Visit route once",ready))request(c,CMD_RT_ONCE);
     c->ui->same_line(c->ui->user,0,-1);
     if(button(c,"roundtrip.loop","Start route loop",ready))request(c,CMD_RT_LOOP);
-    static const char *keys[]={"roundtrip.idle","route.to-point","route.loading","route.staying","roundtrip.done","roundtrip.failed"};
-    static const char *words[]={"Stopped","Going to point","Loading at point","Staying at point","Completed","Stopped by check"};
+    draw_text(c,"route.loop-hint","Every two rounds, wait here for a new ordinary target; scanning only while waiting");
+    static const char *keys[]={"roundtrip.idle","route.to-point","route.loading","route.staying","roundtrip.done","roundtrip.failed","route.wait-target"};
+    static const char *words[]={"Stopped","Going to point","Loading at point","Staying at point","Completed","Stopped by check","Waiting here for new targets"};
     int index=r->phase>=0 && r->phase<(int)COUNT_OF(keys)?r->phase:RT_FAILED;
     text(c,keys[index],words[index],NULL,0,phase,sizeof(phase));
     if(active && r->player_wait_since)text(c,"roundtrip.wait-player","Waiting for player snapshot",NULL,0,phase,sizeof(phase));
     else if(active && r->scan_wait_since)text(c,"roundtrip.wait-scan","Waiting for target snapshot",NULL,0,phase,sizeof(phase));
     uint64_t waiting=r->player_wait_since?r->player_wait_since:r->scan_wait_since;
     uint64_t now=active && waiting?waiting:GetTickCount64();
-    uint64_t remaining=active && r->deadline>now?(r->deadline-now+999)/1000:0;
+    uint64_t remaining=active && r->phase!=RT_WAIT_TARGET && r->deadline>now?(r->deadline-now+999)/1000:0;
     _snprintf(seconds,sizeof(seconds),"%llu",(unsigned long long)remaining);_snprintf(cycles,sizeof(cycles),"%llu",(unsigned long long)r->cycles);
     _snprintf(point,sizeof(point),"%u",r->phase==RT_IDLE?0:r->index+1);_snprintf(count,sizeof(count),"%u",s.count);
     CabbirdStringViewV1 args[]={sv(phase),sv(point),sv(count),sv(seconds),sv(cycles)};
@@ -1775,7 +1805,7 @@ static CabbirdStatusV1 CABBIRD_CALL stop(void *raw,uint32_t deadline) {
 static void CABBIRD_CALL unload(void *raw) {if(raw)HeapFree(GetProcessHeap(),0,raw);}
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1 *d) {
     if(!d || d->struct_size<sizeof(*d) || d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return status(1,"invalid plugin descriptor");
-    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.5.4");
+    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.5.5");
     d->on_load=load;d->on_start=start;d->on_stop=stop;d->on_unload=unload;d->on_update=update;d->on_draw=draw;
     return status(0,NULL);
 }
