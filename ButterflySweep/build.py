@@ -26,7 +26,8 @@ def main() -> None:
                '.temp/test_roundtrip.c', '.temp/test_hotkeys.c', '.temp/test_roundtrip_stop.c',
                '.temp/test_tracking_settings_queue.c', '.temp/test_route_arrival_clock.c', '.temp/test_route_player_wait.c',
                '.temp/test_route_motion.c', '.temp/test_route_scan_wait.c', '.temp/test_route_export.c', 'tests/test_route_target_wait.c',
-               '.temp/test_daily_stats.c', '.temp/test_daily_clock.c', 'tests/test_start_command_gap.c')]
+               '.temp/test_daily_stats.c', '.temp/test_daily_clock.c', 'tests/test_start_command_gap.c',
+                '.temp/test_ui_repair.c')]
     inputs = {ROOT / name for name in ('build.py', 'verify_package.py', 'manifest.json', 'targets.json', 'README.md', '.temp/verify_route_export.py')}
     inputs.update((ROOT / 'locales').glob('*.json'))
     for source in sources:
@@ -111,6 +112,11 @@ def main() -> None:
                     '-I', str(args.sdk), str(ROOT / '.temp/test_daily_clock.c'),
                     '-o', str(daily_clock_test), '-lkernel32', '-lmsvcrt', '-luser32'], check=True)
     subprocess.run([str(daily_clock_test)], check=True)
+    ui_repair_test = ROOT / '.temp/test_ui_repair.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
+                    '-I', str(args.sdk), str(ROOT / '.temp/test_ui_repair.c'),
+                    '-o', str(ui_repair_test), '-lkernel32'], check=True)
+    subprocess.run([str(ui_repair_test), str(out / 'plugin.dll')], check=True)
     start_gap_test = ROOT / 'out/test_start_command_gap.exe'
     subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
                     '-I', str(args.sdk), str(ROOT / 'tests/test_start_command_gap.c'),
@@ -129,7 +135,7 @@ def main() -> None:
     print(json.dumps({'package': str(out), 'dll_sha256': compiled_sha,
                       'dll_bytes': binary.stat().st_size, 'policy_tests': 'passed', 'route_state_tests': 'passed',
                       'public_abi_scenarios': 'passed', 'hotkey_abi_scenarios': 'passed',
-                      'stop_interleaving': 'passed', 'settings_contention': 'passed', 'arrival_clock': 'passed', 'transient_player_wait': 'passed', 'route_motion_hold': 'passed', 'transient_scan_wait': 'passed', 'route_export': 'passed', 'two_round_target_wait': 'passed', 'daily_stats': 'passed', 'daily_clock': 'passed', 'start_command_player_gap': 'passed',
+                      'stop_interleaving': 'passed', 'settings_contention': 'passed', 'arrival_clock': 'passed', 'transient_player_wait': 'passed', 'route_motion_hold': 'passed', 'transient_scan_wait': 'passed', 'route_export': 'passed', 'two_round_target_wait': 'passed', 'daily_stats': 'passed', 'daily_clock': 'passed', 'start_command_player_gap': 'passed', 'ui_repair': 'passed',
                       'build_input_count': len(before), 'build_inputs_unchanged': True,
                       'source_sha256': {Path(name).relative_to(ROOT).as_posix(): digest for name, digest in before.items()
                                         if Path(name).is_relative_to(ROOT)}, 'package_checks': checks}, indent=2))

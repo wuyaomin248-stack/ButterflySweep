@@ -1,4 +1,4 @@
-ButterflySweep 0.5.7 corresponding source, AGPL-3.0-only
+ButterflySweep 0.5.9 corresponding source, AGPL-3.0-only
 Public SDK: CabbirdAP/Cabbird v1.2.0
 https://github.com/CabbirdAP/Cabbird/tree/v1.2.0
 Windows x64: Python 3.11+, pefile, MinGW-w64 gcc in PATH

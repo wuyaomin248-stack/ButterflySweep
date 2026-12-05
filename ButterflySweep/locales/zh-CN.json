@@ -88,7 +88,7 @@
     "roundtrip.reason-special": "发现特殊目标，已停止全部自动动作",
     "roundtrip.reason-teleport": "传送失败或受到其他请求干扰",
     "roundtrip.reason-timeout": "传送结果确认超时",
-    "roundtrip.reason-changed": "设置或玩家已变化",
+    "roundtrip.reason-changed": "玩家或场景已切换，巡回已停止",
     "roundtrip.comparison": "服务端UID：相同 {0} | 新观察 {1} | 缺UID {2}",
     "roundtrip.incomparable": "UID样本不完整，无法比较",
     "settings.hotkey": "开始/停止快捷键：{0}",

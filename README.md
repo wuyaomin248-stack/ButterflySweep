@@ -1,12 +1,12 @@
 # 蓝色星原捉蝶 Mod · ButterflySweep
 
-**适用游戏：《蓝色星原》（Azur Promilia），当前版本 0.5.7。** 这是装进 **Cabbird 1.2.0** 使用的插件，可以清理普通蝶、显示目标并按路线巡回。适用于 Windows x64；需要已兼容当前游戏版本的 Cabbird。
+**适用游戏：《蓝色星原》（Azur Promilia），当前版本 0.5.9。** 这是装进 **Cabbird 1.2.0** 使用的插件，可以清理普通蝶、显示目标并按路线巡回。适用于 Windows x64；需要已兼容当前游戏版本的 Cabbird。
 
 > **客户端测试范围：目前仅在 WeGame 客户端进行过测试；其他客户端尚未测试，需要使用者自行适配，不保证直接兼容。具体功能的验收情况见下方“验证范围”。**
 
 **第一次使用：点这里看[零基础使用教程](docs/QUICKSTART.zh-CN.md)，从下载、放文件到点按钮，一步一步照做。**
 
-[直接下载安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.5.7/ButterflySweep-0.5.7-with-route.zip) · [版本发布页](https://github.com/wuyaomin248-stack/ButterflySweep/releases/latest) · [详细功能说明](ButterflySweep/README.md) · [许可证](LICENSE)
+[直接下载安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.5.9/ButterflySweep-0.5.9-with-route.zip) · [版本发布页](https://github.com/wuyaomin248-stack/ButterflySweep/releases/latest) · [详细功能说明](ButterflySweep/README.md) · [15 点路线](routes/README.md) · [许可证](LICENSE)
 
 ## 已经有 Cabbird？先照这 4 步做
 
@@ -24,12 +24,22 @@
 - 使用者应自行了解并遵守适用法律法规、游戏用户协议及运营规则，自行判断并承担使用风险。在适用法律允许的范围内，作者及贡献者不对使用或无法使用本项目造成的损失承担责任。
 - 本声明不限制 AGPL-3.0-only 赋予的权利，也不排除适用法律规定不得排除的责任。
 
-## 0.5.7 更新
+## 0.5.9 更新（相对上次公开的 0.5.7）
 
-- **修复点击后没反应**：清理一轮、巡回一轮或循环启动碰到玩家快照短暂缺失时，最多保留本次启动 10 秒；同一玩家恢复后只执行一次。停止、关闭、新操作或身份变化会取消等待。
+- **修复顶部按钮被挤成细条**：移除伸缩表格与填充宽按钮的循环布局，扫描、清理一轮、持续清理、停止改为按标签自然宽度排列。
+- **修复巡回错误重复显示**：失败状态和停止原因在四个页面中都只显示一次；玩家或场景变化时明确提示“玩家或场景已切换，巡回已停止”。
+- **移除路线列表的嵌套滚动**：点位列表随页面一起滚动，不再额外占用一层子滚动区。
+- **修正按钮高亮**：持续清理与路线循环依据实际运行状态显示选中效果，停止后取消高亮。
+- **公开当前 15 点路线**：地图 ID **100**，每点停留 **5 秒**、加载 **5 秒**，提供可导入的 [JSON](routes/config-route-settings.json) 与保留坐标精度的 [CSV](routes/coordinates.csv)。安装包包含同一份路线；已有自己的路线时只更新插件。
+- **补入 UI 专项回归**：检查四页按钮尺寸和入口、失败提示唯一、单层滚动、循环高亮，以及身份变化后停止并释放移动暂停。
+
+此次不改变六物种白名单、特殊个体保护、两轮等待条件、每日统计或原配置格式；玩家/场景变化仍停止，不改成盲目自动续跑。[查看完整代码差异](https://github.com/wuyaomin248-stack/ButterflySweep/compare/v0.5.7...v0.5.9)。
+
+### 保留的 0.5.7 功能
+
+- **启动命令缺帧修复**：清理一轮、巡回一轮或循环启动碰到玩家快照短暂缺失时，最多保留本次启动 10 秒；同一玩家恢复后只执行一次。停止、关闭、新操作或身份变化会取消等待。
 - **每日物种击杀统计**：显示本插件确认击杀的六种目标及今日合计，按电脑本地日期切换，重载后保留；“重置观察计数”不清空今日统计。
 - **四页面板**：清场、巡回、设置、诊断分别显示，扫描、持续清理和停止等操作固定在顶部。巡回点位与导出在“巡回”页，目标显示与快捷键在“设置”页。
-- 保留两轮后等待目标、多点路线、JSON/CSV 导出及已有配置。
 
 ### 两轮后原地等目标
 
@@ -50,35 +60,31 @@
 
 ## 下载与安装
 
-打开 [Releases](https://github.com/wuyaomin248-stack/ButterflySweep/releases)，下载 `ButterflySweep-0.5.7-with-route.zip`。GitHub 自动生成的 “Source code” 文件是源码，不是安装包。
+打开 [Releases](https://github.com/wuyaomin248-stack/ButterflySweep/releases)，下载 `ButterflySweep-0.5.9-with-route.zip`。GitHub 自动生成的 “Source code” 文件是源码，不是安装包。
 
 1. 在 Cabbird 中停用旧版 ButterflySweep，或正常退出游戏。
 2. 解压安装包，将 `plugins/ButterflySweep/` 合并到自己的 Cabbird 资源目录中的 `plugins/ButterflySweep/`。
-3. 需要示例路线时，再合并包内 `config/`。它包含地图 **100** 的 **15 个点**，每点停留 **5 秒**、加载 **5 秒**；替换同名配置前备份自己的路线。不需要示例路线就只复制 `plugins/`。
+3. 需要附带路线时，再合并包内 `config/`。它包含地图 **100** 的 **15 个点**，每点停留 **5 秒**、加载 **5 秒**；替换同名配置前备份自己的路线。不需要附带路线就只复制 `plugins/`。
 4. 启用插件。加载设置不会自动开始清理或巡回。
 5. 要组合使用清场与巡回，先开启“持续清理”，再开启“开始循环”；F8 或“停止”结束自动动作。巡回期间如需手动移动，先停止巡回。
 
-新录入路线的默认时间为每点停留 **60 秒**、加载 **3 秒**；示例路线使用上面的 5 秒/5 秒配置。
+新录入路线的默认时间为每点停留 **60 秒**、加载 **3 秒**；附带路线使用上面的 5 秒/5 秒配置。
 
-安装包同时附带完整对应源码 `source-0.5.7.zip`、AGPL 许可证、安装说明和文件校验值。发布页另提供独立源码包及 `SHA256SUMS.txt`。
+安装包同时附带完整对应源码 `source-0.5.9.zip`、AGPL 许可证、安装说明和文件校验值。发布页另提供独立源码包及 [SHA256SUMS.txt](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.5.9/SHA256SUMS.txt)。
 
-在 PowerShell 中校验下载的安装包：
+在 PowerShell 中校验下载的安装包，并与发布页校验文件对照：
 
 ```powershell
-Get-FileHash .\ButterflySweep-0.5.7-with-route.zip -Algorithm SHA256
+Get-FileHash .\ButterflySweep-0.5.9-with-route.zip -Algorithm SHA256
 ```
 
-0.5.7 安装包 SHA256：
+## 分享与下载路线
 
-```text
-91c3659251492ae8e4980c2e38a88b53559a197b03f50bb8b78975477b22b801
-```
+仓库直接提供[路线 JSON](routes/config-route-settings.json)、[坐标 CSV](routes/coordinates.csv)和[导入说明](routes/README.md)。JSON 可导入，CSV 用于查看与整理。两种文件保持相同点位顺序和坐标精度。
 
-## 分享路线
+在插件路线时间设置下面点击“导出坐标”，再点“打开导出目录”。每次生成同名 JSON 和 CSV，目录为宿主提供的插件状态目录下的 `exports/`。
 
-在路线时间设置下面点击“导出坐标”，再点“打开导出目录”。每次生成同名 JSON 和 CSV，目录为宿主提供的插件状态目录下的 `exports/`。
-
-分享 JSON 即可。接收方停用插件后，备份原路线，将 JSON 改名为 `config-route-settings.json`，放入自己的 `config/plugins/local.butterfly-sweep/`，再启用插件。CSV 用于查看和整理，不作为导入文件。
+分享 JSON 即可。接收方停用插件后，备份原路线，将 JSON 改名为 `config-route-settings.json`，放入自己的 `config/plugins/local.butterfly-sweep/`，再启用插件。CSV 不作为导入文件。
 
 ## 从源码构建
 
@@ -93,13 +99,13 @@ python -m pip install pefile
 python ButterflySweep/build.py
 ```
 
-产物在 `ButterflySweep/out/ButterflySweep/`。构建会执行严格编译、策略与巡回状态测试、真实 DLL 公开 ABI 测试、热键/停止交错/设置争锁/快照恢复/坐标导出/每日统计/启动缺帧回归，以及 PE、140 条本地化消息和服务能力检查；默认不安装、不连接游戏。
+产物在 `ButterflySweep/out/ButterflySweep/`。构建执行严格编译、16 组离线回归（策略、巡回状态、真实 DLL 公开 ABI、热键、停止交错、设置争锁、到站时钟、玩家/扫描快照恢复、移动暂停、坐标导出、两轮等待、每日统计/日期、启动缺帧、UI 专项），以及 PE、140 条本地化消息和服务能力检查；默认不安装、不连接游戏。
 
 `ButterflySweep/.temp/` 中已纳入版本管理的 C/H/Python 文件是现有构建使用的离线测试输入，应与源码一起保留。生成的可执行文件、DLL、测试数据和日志不提交。
 
 ## 验证范围
 
-0.5.7 已通过完整离线回归及发布包校验，已有 WeGame 宿主加载记录。本次 GitHub 发布不操作游戏；真实野外清场、特殊目标正例、完整 15 点路线、界面操作与收益仍需分别验收。每日计数和 UID 变化不代表正常战斗数据或服务端收益保证。
+0.5.9 已通过完整离线回归及发布包校验，已有 WeGame 宿主加载记录。本次 GitHub 发布不操作游戏；真实野外清场、特殊目标正例、完整 15 点路线、实际窗口显示与收益仍需分别验收。每日计数和 UID 变化不代表正常战斗数据或服务端收益保证。
 
 ## 许可与来源
 

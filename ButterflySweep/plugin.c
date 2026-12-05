@@ -1691,7 +1691,7 @@ static void draw_route_status(Context *c,const RTSettings *s,const Model *m) {
     text(c,"roundtrip.status","Route: {0} | point {1}/{2} | {3}s | rounds {4}",args,5,line,sizeof(line));ui_text(c,line);
     if(r->phase==RT_FAILED) {
         static const char *reason_keys[]={"roundtrip.reason-none","roundtrip.reason-stop","roundtrip.reason-map","roundtrip.reason-player","roundtrip.reason-points","roundtrip.reason-scan","roundtrip.reason-special","roundtrip.reason-teleport","roundtrip.reason-timeout","roundtrip.reason-changed","roundtrip.reason-away","roundtrip.reason-reverted","roundtrip.reason-refused"};
-        static const char *reason_words[]={"Check the route","Stopped","Map unknown or different","Player snapshot unavailable","Add at least two distinct points on the current map","A complete fresh scan is required","Special target found: automatic actions stopped","Teleport failed or another request intervened","Teleport confirmation timed out","Settings or player changed","Player left the current point","Game reverted the teleport","Host refused the teleport; see log"};
+        static const char *reason_words[]={"Check the route","Stopped","Map unknown or different","Player snapshot unavailable","Add at least two distinct points on the current map","A complete fresh scan is required","Special target found: automatic actions stopped","Teleport failed or another request intervened","Teleport confirmation timed out","Player or scene changed; route stopped","Player left the current point","Game reverted the teleport","Host refused the teleport; see log"};
         int reason=r->reason>=0 && r->reason<(int)COUNT_OF(reason_keys)?r->reason:RT_REASON_NONE;
         draw_text(c,reason_keys[reason],reason_words[reason]);
     }
@@ -1714,7 +1714,8 @@ static void draw_route_points(Context *c,const RTSettings *s,int record) {
 }
 static void draw_roundtrip(Context *c,RTSettings s,const Model *m,int health) {
     char label[256],line[512],count[24],map[24];int active=rt_active(&m->roundtrip),edited=0;
-    if(!active)draw_route_status(c,&s,m);
+    /* Active and failed states are already shown once above the tabs. */
+    if(m->roundtrip.phase==RT_IDLE || m->roundtrip.phase==RT_DONE)draw_route_status(c,&s,m);
     _snprintf(count,sizeof(count),"%u",s.count);_snprintf(map,sizeof(map),"%d",m->map_id);
     CabbirdStringViewV1 info[]={sv(count),sv(map)};
     text(c,"route.overview","Points {0}/32 | current map {1}",info,2,line,sizeof(line));ui_text(c,line);
@@ -1741,21 +1742,14 @@ static void draw_roundtrip(Context *c,RTSettings s,const Model *m,int health) {
         (m->state==ST_READY || m->state==ST_EMPTY);
     if(button(c,"roundtrip.once","Visit route once",ready))request(c,CMD_RT_ONCE);
     c->ui->same_line(c->ui->user,0,-1);
-    if(accent_button(c,"roundtrip.loop","Start route loop",0,0,1,ready))request(c,CMD_RT_LOOP);
+    if(accent_button(c,"roundtrip.loop","Start route loop",0,0,active && m->roundtrip.loop,ready))request(c,CMD_RT_LOOP);
     if(!active)draw_text(c,"route.loop-hint","Every two rounds, wait here for a new ordinary target; scanning only while waiting");
     if(!active && !m->mode && rt_valid_points(&s,m->map_id))draw_text(c,"route.sweep-first","For clearing at each stop, start continuous sweep above before starting the route");
     draw_route_export(c,s);
     if(!s.count)return;
     if(c->ui->separator)c->ui->separator(c->ui->user);
-    int record_points=record && !edited;
-    int child_ready=c->ui->struct_size>=offsetof(CabbirdUiServiceV1,end_child)+sizeof(c->ui->end_child) &&
-        c->ui->struct_size>=offsetof(CabbirdUiServiceV1,begin_child_auto_fit_y)+sizeof(c->ui->begin_child_auto_fit_y) &&
-        c->ui->begin_child_auto_fit_y && c->ui->end_child;
-    if(child_ready) {
-        int visible=c->ui->begin_child_auto_fit_y(c->ui->user,sv("butterfly-sweep.point-list"),0,240);
-        if(visible)draw_route_points(c,&s,record_points);
-        c->ui->end_child(c->ui->user);
-    } else draw_route_points(c,&s,record_points);
+    /* The tab body owns scrolling; a nested list consumed the remaining height twice. */
+    draw_route_points(c,&s,record && !edited);
 }
 static void draw_activity(Context *c,const Model *m,int health,uint64_t busy) {
     if(health==1)draw_text(c,"activity.stalled","Game heartbeat stalled - no callback for over 3 seconds");
@@ -1782,18 +1776,15 @@ static void draw_activity(Context *c,const Model *m,int health,uint64_t busy) {
 static void draw_toolbar(Context *c,const Settings *s,const Model *m,int health) {
     int ready=!health && !c->settings_pending && !c->rt_settings_pending && m->scans && !m->pending && !m->mode && !rt_active(&m->roundtrip) &&
         (m->state==ST_READY || m->state==ST_EMPTY || m->state==ST_NO_NEARBY);
-    float width=790,height=540;if(c->ui->get_window_size)c->ui->get_window_size(c->ui->user,&width,&height);
-    if(c->ui->begin_table(c->ui->user,sv("sweep.actions"),width<680?2:4,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,0)) {
-        c->ui->table_next_row(c->ui->user);c->ui->table_next_column(c->ui->user);
-        if(accent_button(c,"action.scan","Scan",-1,36,0,1))request(c,CMD_SCAN);
-        c->ui->table_next_column(c->ui->user);
-        if(accent_button(c,"action.once","Clear current group",-1,36,0,ready))request(c,CMD_ONCE);
-        c->ui->table_next_column(c->ui->user);
-        if(accent_button(c,"action.continuous","Continuous",-1,36,1,ready))request(c,CMD_CONTINUOUS);
-        c->ui->table_next_column(c->ui->user);
-        if(accent_button(c,"action.stop","Stop",-1,36,m->mode || rt_active(&m->roundtrip),1))request(c,CMD_STOP);
-        c->ui->end_table(c->ui->user);
-    }
+    /* Content-sized buttons avoid the circular auto-width of a stretch table
+     * whose only contents are fill-width buttons (first column collapsed to 1px). */
+    if(accent_button(c,"action.scan","Scan",0,32,0,1))request(c,CMD_SCAN);
+    c->ui->same_line(c->ui->user,0,-1);
+    if(accent_button(c,"action.once","Clear current group",0,32,0,ready))request(c,CMD_ONCE);
+    c->ui->same_line(c->ui->user,0,-1);
+    if(accent_button(c,"action.continuous","Continuous",0,32,m->mode==2,ready))request(c,CMD_CONTINUOUS);
+    c->ui->same_line(c->ui->user,0,-1);
+    if(accent_button(c,"action.stop","Stop",0,32,m->mode || rt_active(&m->roundtrip),1))request(c,CMD_STOP);
     char key[128],radius[48],line[256];hotkey_name(c,s->hotkey,key,sizeof(key));_snprintf(radius,sizeof(radius),"%.0f",s->radius);
     CabbirdStringViewV1 info[]={sv(key),sv(radius)};
     text(c,"action.toolbar-info","Start/stop {0} | radius {1} m",info,2,line,sizeof(line));ui_text(c,line);
@@ -2049,7 +2040,7 @@ static CabbirdStatusV1 CABBIRD_CALL stop(void *raw,uint32_t deadline) {
 static void CABBIRD_CALL unload(void *raw) {if(raw)HeapFree(GetProcessHeap(),0,raw);}
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1 *d) {
     if(!d || d->struct_size<sizeof(*d) || d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return status(1,"invalid plugin descriptor");
-    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.5.7");
+    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.5.9");
     d->on_load=load;d->on_start=start;d->on_stop=stop;d->on_unload=unload;d->on_update=update;d->on_draw=draw;
     return status(0,NULL);
 }

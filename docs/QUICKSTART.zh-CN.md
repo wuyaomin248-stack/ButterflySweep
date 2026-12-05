@@ -1,6 +1,6 @@
 # 蓝色星原捉蝶 Mod：从下载到开始，一步一步照做
 
-适用于 **0.5.7**。第一次用就从第 1 步开始；已经装好插件的人直接看第 5 步。
+适用于 **0.5.9**。第一次用就从第 1 步开始；已经装好插件的人直接看第 5 步。
 
 > **客户端测试范围：目前仅在 WeGame 客户端进行过测试；其他客户端尚未测试，需要使用者自行适配，不保证直接兼容。具体功能的验收情况见[首页“验证范围”](../README.md#验证范围)。**
 
@@ -28,13 +28,13 @@
 
 ## 第 2 步：下载正确的文件
 
-1. 点击 **[下载 ButterflySweep-0.5.7-with-route.zip](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.5.7/ButterflySweep-0.5.7-with-route.zip)**。
+1. 点击 **[下载 ButterflySweep-0.5.9-with-route.zip](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.5.9/ButterflySweep-0.5.9-with-route.zip)**。
 2. 等浏览器下载完成。
 3. 在 Windows“下载”文件夹里找到它。
 4. 右键这个 ZIP，选择“全部解压缩”或“解压到……”。打开解压出来的文件夹。
 5. 看见 `plugins` 和 `config` 两个文件夹，就找对了。
 
-如果是从[发布页](https://github.com/wuyaomin248-stack/ButterflySweep/releases/tag/v0.5.7)下载，展开页面下方的 **Assets**，选择上面这个文件名。`source-0.5.7.zip` 和两个 “Source code” 是开发者源码，普通使用不需要下载；也不需要安装 Python 或编译工具。
+如果是从[发布页](https://github.com/wuyaomin248-stack/ButterflySweep/releases/tag/v0.5.9)下载，展开页面下方的 **Assets**，选择上面这个文件名。`source-0.5.9.zip` 和两个 “Source code” 是开发者源码，普通使用不需要下载；也不需要安装 Python 或编译工具。
 
 ## 第 3 步：把插件放到正确位置
 
@@ -69,6 +69,8 @@ Cabbird 资源文件夹
 ### 第一次用，想试附带路线：照下面复制
 
 附带路线属于**地图 ID 100**，共 **15 个点**，每点停留 **5 秒**、加载 **5 秒**。只在对应地图使用；插件提示地图不一致时，按第 8 步录自己的路线。
+
+不想重新下载整个安装包，也可单独下载仓库里的[路线 JSON](../routes/config-route-settings.json)；[坐标 CSV](../routes/coordinates.csv)用于查看，导入步骤见[路线说明](../routes/README.md)。
 
 1. 保持游戏关闭。
 2. 在解压出来的文件夹里，依次打开 `config` → `plugins` → `local.butterfly-sweep`。
@@ -125,7 +127,7 @@ Insert 是宿主默认快捷键；如果你改过，使用自己设置的键。�
 附近出现符合条件的新普通目标后，从第 1 点继续下一批两轮
 ```
 
-**两轮结束后停住，是 0.5.7 的正常设计。** 等待期间只扫描，不清理、不传送；没有新的普通目标时会一直等，等几分钟也不一定自动走。旧目标、尸体、半径外目标，以及已经提交过清理的目标不算新目标。
+**两轮结束后停住，是 0.5.9 的正常设计。** 等待期间只扫描，不清理、不传送；没有新的普通目标时会一直等，等几分钟也不一定自动走。旧目标、尸体、半径外目标，以及已经提交过清理的目标不算新目标。
 
 要结束自动等待和后续巡回，点击 **“停止”** 或按自己的开始/停止快捷键。**要手动走动，也先停止**，因为巡回和等待期间会保持位置。
 
