@@ -10,6 +10,9 @@
 #include "cabbird/sdk/cabbird_sdk.h"
 #include "sweep_policy.h"
 #include "roundtrip.h"
+#include "daily_stats.h"
+
+#define DAILY_CONFIG_ID "daily-stats"
 
 #define NS "Lens.Gameplay.Modules.BigWorld"
 #define UNIT_NS "Lens.Gameplay.Modules.Azur"
@@ -50,7 +53,7 @@ typedef struct Species { uint32_t config; unsigned ordinary, special; char name[
 typedef struct Seen {
     SweepRow row;
     ULONGLONG requested_at;
-    unsigned requested, local_confirmed, sync_confirmed, timed_out;
+    unsigned requested, local_confirmed, sync_confirmed, timed_out, daily_eligible;
 } Seen;
 typedef struct Model {
     int state, mode;
@@ -95,7 +98,10 @@ typedef struct Context {
     const CabbirdJsonServiceV1 *json;
     const CabbirdSchedulerServiceV1 *scheduler;
     const CabbirdLocalizationServiceV1 *localization;
-    CabbirdGenerationHandleV1 window, schema, rt_schema, save_task, subscription;
+    CabbirdGenerationHandleV1 window, schema, rt_schema, daily_schema, save_task, subscription;
+    DailyStats daily;
+    uint64_t daily_revision, daily_saved_revision;
+    int daily_ready, daily_error; /* 1: invalid saved data, 2: write failed, 3: counter full. */
     CabbirdGenerationHandleV1 hotkey;
     CabbirdInputSnapshotV1 capture_input;
     volatile LONG capturing_hotkey;
@@ -146,6 +152,9 @@ typedef struct Context {
     uint64_t world_epoch, player_address;
     Settings active_settings;
     int mode;
+    int pending_start;
+    LONG pending_start_epoch;
+    ULONGLONG pending_start_deadline;
     ULONGLONG next_scan;
     SweepRow rows[SWEEP_MAX_ROWS];
     size_t row_count;
@@ -202,8 +211,13 @@ static void text(Context *c,const char *key,const char *fallback,
             sv(fallback),args,n,out,&size))) { out[cap-1]=0; return; }
     format_fallback(out,cap,fallback,args,n);
 }
+static void ui_text(Context *c,const char *value) {
+    if(c->ui->struct_size>=offsetof(CabbirdUiServiceV1,text_wrapped)+sizeof(c->ui->text_wrapped) && c->ui->text_wrapped)
+        c->ui->text_wrapped(c->ui->user,sv(value));
+    else c->ui->text(c->ui->user,sv(value));
+}
 static void draw_text(Context *c,const char *key,const char *fallback) {
-    char b[512];text(c,key,fallback,NULL,0,b,sizeof(b)); c->ui->text(c->ui->user,sv(b));
+    char b[512];text(c,key,fallback,NULL,0,b,sizeof(b));ui_text(c,b);
 }
 static void log_detail(Context *c,const char *event,const char *detail) {
     char b[512];_snprintf(b,sizeof(b)-1,"ButterflySweep %s: %s",event,detail);b[sizeof(b)-1]=0;
@@ -485,6 +499,28 @@ static Seen *track(Context *c,const SweepRow *r) {
     Seen *s=&c->seen[c->seen_count++];memset(s,0,sizeof(*s));s->row=*r;
     ++c->game.observed;return s;
 }
+static uint32_t local_day(void) {
+    SYSTEMTIME time;GetLocalTime(&time);
+    return (uint32_t)time.wYear*10000u+(uint32_t)time.wMonth*100u+time.wDay;
+}
+static void refresh_daily(Context *c,uint32_t day) {
+    AcquireSRWLockExclusive(&c->lock);
+    if(c->daily_ready && daily_rollover(&c->daily,day)) {
+        ++c->daily_revision;c->daily_error=0;
+    }
+    ReleaseSRWLockExclusive(&c->lock);
+}
+static void confirm_daily(Context *c,int32_t config) {
+    uint32_t day=local_day();
+    AcquireSRWLockExclusive(&c->lock);
+    if(c->daily_ready) {
+        int changed=daily_rollover(&c->daily,day);
+        int added=daily_add(&c->daily,config);
+        if(changed || added>0){++c->daily_revision;c->daily_error=0;}
+        if(added<0)c->daily_error=3;
+    }
+    ReleaseSRWLockExclusive(&c->lock);
+}
 static uint64_t key_of(const SweepRow *r) {return r->server_uid?r->server_uid:r->unit_uid;}
 static int in_baseline(Context *c,const SweepRow *r) {
     for(size_t i=0;i<c->baseline_count;++i)if(sweep_same_individual(&c->baseline[i],r))return 1;
@@ -503,6 +539,7 @@ static void record_outcomes(Context *c,const CabbirdIl2CppApiV1 *a,ULONGLONG now
                 if(fresh.local_dead && !s->local_confirmed){s->local_confirmed=1;++c->game.local_dead;}
                 if(fresh.sync_dead){
                     s->sync_confirmed=1;++c->game.sync_dead;
+                    if(s->daily_eligible)confirm_daily(c,s->row.config_id);
                     if(s->timed_out){s->timed_out=0;--c->game.unconfirmed;}
                 }
             }
@@ -979,6 +1016,7 @@ static CabbirdStatusV1 CABBIRD_CALL game_work(void *raw,const CabbirdIl2CppApiV1
         if(action_cancelled(c,w->stop_epoch)){halt(c,ST_CHANGED,"stop/settings changed");break;}
         /* Mark before submission: a fault or disappearing model never creates a blind retry. */
         s->requested=1;s->requested_at=now;++c->game.requested;
+        s->daily_eligible=!fresh.local_dead && !fresh.sync_dead;
         if(!invoke(c,a,M_KILL,NULL,args,&ignored)){halt(c,ST_ERROR,c->error);break;}
         ++issued;
         char b[256];_snprintf(b,sizeof(b)-1,"config=%d entity=%d serverUid=%llu unitUid=%llu",r->config_id,r->entity_id,(unsigned long long)r->server_uid,(unsigned long long)r->unit_uid);b[sizeof(b)-1]=0;
@@ -1191,6 +1229,51 @@ static int json_integer(Context *c,CabbirdGenerationHandleV1 doc,const char *key
     if(!json_number(c,doc,key,&value) || !isfinite(value) || value<min || value>max || floor(value)!=value)return 0;
     *out=(uint32_t)value;return 1;
 }
+static int restore_daily(Context *c) {
+    char buf[1024];size_t size=sizeof(buf);uint32_t version=0;
+    c->daily_ready=1;c->daily.day=local_day();
+    CabbirdStatusV1 r=c->config->read(c->config->user,sv(DAILY_CONFIG_ID),&version,
+        (CabbirdMutableByteSpanV1){(uint8_t*)buf,sizeof(buf)},&size);
+    if(r.code==CABBIRD_STATUS_V1_NOT_FOUND)return 1;
+    if(!OK(r) || version!=1 || size>sizeof(buf))return 0;
+    CabbirdGenerationHandleV1 doc={0},kills={0};DailyStats stats={0};
+    if(!OK(c->json->parse(c->json->user,(CabbirdStringViewV1){buf,size},&doc)))return 0;
+    int good=json_integer(c,doc,"day",16010101,99991231,&stats.day) && daily_valid_day(stats.day) &&
+        OK(c->json->object_find(c->json->user,doc,sv("kills"),&kills));
+    if(good)for(size_t i=0;i<SWEEP_TARGET_COUNT;++i) {
+        char key[16];_snprintf(key,sizeof(key),"%d",sweep_targets[i].config_id);
+        if(!json_integer(c,kills,key,0,UINT32_MAX,&stats.kills[i]))good=0;
+    }
+    if(kills.id)c->json->release(c->json->user,kills);
+    c->json->release(c->json->user,doc);
+    if(!good)return 0;
+    c->daily=stats;refresh_daily(c,local_day());return 1;
+}
+static int save_daily_now(Context *c) {
+    DailyStats stats;uint64_t revision,saved;int ready;
+    AcquireSRWLockShared(&c->lock);
+    stats=c->daily;revision=c->daily_revision;saved=c->daily_saved_revision;ready=c->daily_ready;
+    ReleaseSRWLockShared(&c->lock);
+    if(!ready || revision==saved)return 1;
+    char buf[512];int n=_snprintf(buf,sizeof(buf),"{\"day\":%u,\"kills\":{",stats.day);
+    if(n<0 || (size_t)n>=sizeof(buf))return 0;
+    size_t used=(size_t)n;
+    for(size_t i=0;i<SWEEP_TARGET_COUNT;++i) {
+        n=_snprintf(buf+used,sizeof(buf)-used,"%s\"%d\":%u",i?",":"",sweep_targets[i].config_id,stats.kills[i]);
+        if(n<0 || (size_t)n>=sizeof(buf)-used)return 0;
+        used+=(size_t)n;
+    }
+    if(used+2>=sizeof(buf))return 0;
+    memcpy(buf+used,"}}",3);used+=2;
+    int good=OK(c->config->write_atomic(c->config->user,sv(DAILY_CONFIG_ID),1,
+        (CabbirdByteSpanV1){(const uint8_t*)buf,used}));
+    AcquireSRWLockExclusive(&c->lock);
+    if(good){c->daily_saved_revision=revision;if(c->daily_error==2)c->daily_error=0;}
+    else c->daily_error=2;
+    ReleaseSRWLockExclusive(&c->lock);
+    if(!good)log_detail(c,"daily-save","write_atomic failed; counts retained in memory");
+    return good;
+}
 static int json_point(Context *c,CabbirdGenerationHandleV1 doc,const char *const keys[4],RTPoint *p) {
     uint32_t map=0;
     int good=json_integer(c,doc,keys[0],1,INT32_MAX,&map);
@@ -1371,6 +1454,7 @@ static void CABBIRD_CALL save_task(void *raw,CabbirdGenerationHandleV1 unused) {
     (void)unused;Context *c=(Context*)raw;
     if(c->settings_revision!=c->saved_revision)save_now(c);
     if(c->rt_settings_revision!=c->rt_saved_revision)save_roundtrip_now(c);
+    save_daily_now(c);
     export_route_now(c);
     InterlockedExchange(&c->save_pending,0);
 }
@@ -1424,13 +1508,17 @@ static void CABBIRD_CALL update(void *raw,double delta) {
     (void)delta;Context *c=(Context*)raw;
     InterlockedExchange64(&c->heartbeat_ms,(LONG64)GetTickCount64());InterlockedIncrement64(&c->game_ticks);
     if(!InterlockedCompareExchange(&c->started,0,0))return;
+    refresh_daily(c,local_day());
     Settings s;RTSettings rs;int dirty;
     AcquireSRWLockShared(&c->lock);s=c->settings;rs=c->rt_settings;
-    dirty=(c->saved_revision!=c->settings_revision || c->rt_saved_revision!=c->rt_settings_revision) && !c->save_error;ReleaseSRWLockShared(&c->lock);
+    dirty=((c->saved_revision!=c->settings_revision || c->rt_saved_revision!=c->rt_settings_revision) && !c->save_error) ||
+        (c->daily_ready && c->daily_revision!=c->daily_saved_revision && c->daily_error!=2);
+    ReleaseSRWLockShared(&c->lock);
     if((dirty || InterlockedCompareExchange(&c->export_pending,0,0)) && InterlockedCompareExchange(&c->save_pending,1,0)==0) {
         if(!OK(c->scheduler->schedule(c->scheduler->user,100,save_task,c,&c->save_task)))InterlockedExchange(&c->save_pending,0);
     }
     int cmd=(int)InterlockedExchange(&c->command,CMD_NONE);
+    if(cmd!=CMD_NONE)c->pending_start=CMD_NONE;
     if(cmd==CMD_TOGGLE) {
         if(c->mode || rt_active(&c->roundtrip))cmd=CMD_STOP;
         else {
@@ -1441,6 +1529,7 @@ static void CABBIRD_CALL update(void *raw,double delta) {
     if(cmd==CMD_STOP){roundtrip_stop(c,RT_REASON_STOP);c->game.state=ST_IDLE;publish(c);}
     CabbirdWindowStateV1 ws={0};ws.struct_size=sizeof(ws);
     if(!OK(c->windows->state(c->windows->user,c->window,&ws)) || !ws.open) {
+        c->pending_start=CMD_NONE;
         if(c->mode || rt_active(&c->roundtrip)){roundtrip_stop(c,RT_REASON_STOP);c->game.state=ST_IDLE;publish(c);}
         if(cmd>=CMD_RT_ADD)cmd=CMD_NONE;
     }
@@ -1456,12 +1545,27 @@ static void CABBIRD_CALL update(void *raw,double delta) {
     if(!ws.open && !c->mode && !s.show_targets && cmd==CMD_NONE){clear_tracking(c);return;}
     int route_player_ready=!rt_active(&c->roundtrip) || roundtrip_player(c,player_status,&w.player);
     if(!live_player(player_status,&w.player) || !route_player_ready) {
+        /* Keep a user's discrete start across a bounded host snapshot gap. */
+        if(ws.open && !rt_active(&c->roundtrip) && c->player_address &&
+           (cmd==CMD_ONCE || cmd==CMD_RT_ONCE || cmd==CMD_RT_LOOP) && !action_cancelled(c,w.stop_epoch)) {
+            c->pending_start=cmd;c->pending_start_epoch=w.stop_epoch;c->pending_start_deadline=now+RT_TIMEOUT_MS;
+            log_detail(c,"start-player-wait","start retained until the same authoritative player returns");
+        }
         clear_tracking(c);c->row_count=0;c->next_scan=0;c->next_tracking=0;
         if(!route_player_ready) {
             c->game.state=ST_PLAYER;c->game.ordinary=0;
             copy_string(c->game.detail,sizeof(c->game.detail),"no authoritative live player",strlen("no authoritative live player"));
         } else player_unavailable(c,"no authoritative live player");
         publish(c);return;
+    }
+    if(c->pending_start) {
+        if(cmd==CMD_NONE && ws.open && now<c->pending_start_deadline &&
+           c->world_epoch==w.player.generation && c->player_address==w.player.entity_id &&
+           !action_cancelled(c,c->pending_start_epoch)) {
+            cmd=w.command=c->pending_start;
+            log_detail(c,"start-player-resumed","same authoritative player returned; processing the retained start once");
+        }
+        c->pending_start=CMD_NONE;
     }
     if(c->world_epoch!=w.player.generation || c->player_address!=w.player.entity_id) {
         clear_tracking(c);c->row_count=0;c->next_scan=0;c->next_tracking=0;
@@ -1558,36 +1662,20 @@ static void draw_route_export(Context *c,RTSettings s) {
     } else if(result==-1)draw_text(c,"route.export-error","Export failed; check the log and retry");
     else if(result==-2)draw_text(c,"route.export-open-error","Could not open the export folder; see the log");
 }
-static void draw_roundtrip(Context *c,RTSettings s,const Model *m,int health) {
-    char label[256],line[512],phase[128],x[48],y[48],z[48],map[48],seconds[48],cycles[48],point[48],count[48];
-    const RTState *r=&m->roundtrip;int active=rt_active(r),edited=0;
-    text(c,"route.stay","Stay at each point (s)",NULL,0,label,sizeof(label));
-    edited|=c->ui->input_uint32(c->ui->user,sv(label),&s.stay_s,1,10);
-    text(c,"roundtrip.load","Load at each point (s)",NULL,0,label,sizeof(label));
-    edited|=c->ui->input_uint32(c->ui->user,sv(label),&s.load_s,1,5);
-    if(edited)roundtrip_settings_changed(c,s);
-    draw_route_export(c,s);
-    int record=!active && !m->mode && !edited && m->map_id>0 && !health;
-    for(uint32_t i=0;i<s.count;++i) {
-        const RTPoint *p=&s.points[i];_snprintf(point,sizeof(point),"%u",i+1);
-        _snprintf(map,sizeof(map),"%d",p->map);_snprintf(x,sizeof(x),"%.1f",p->position[0]);
-        _snprintf(y,sizeof(y),"%.1f",p->position[1]);_snprintf(z,sizeof(z),"%.1f",p->position[2]);
-        CabbirdStringViewV1 args[]={sv(point),sv(map),sv(x),sv(y),sv(z)};
-        text(c,"roundtrip.point","{0} | map {1} | XYZ {2}, {3}, {4}",args,5,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
-        if(point_button(c,"route.delete","Delete {0}",point,record))request(c,CMD_RT_DELETE+(int)i);
-        c->ui->same_line(c->ui->user,0,-1);
-        if(point_button(c,"route.up","Move up {0}",point,record && i>0))request(c,CMD_RT_UP+(int)i);
-        c->ui->same_line(c->ui->user,0,-1);
-        if(point_button(c,"route.down","Move down {0}",point,record && i+1<s.count))request(c,CMD_RT_DOWN+(int)i);
-    }
-    if(button(c,"route.add","Add current position",record && s.count<RT_POINT_LIMIT))request(c,CMD_RT_ADD);
-    int ready=!active && !edited && !health && m->mode!=1 && rt_valid_points(&s,m->map_id) && c->teleport &&
-        c->teleport->teleport && c->teleport->state && c->motion && c->motion->acquire && c->motion->release &&
-        (m->state==ST_READY || m->state==ST_EMPTY);
-    if(button(c,"roundtrip.once","Visit route once",ready))request(c,CMD_RT_ONCE);
-    c->ui->same_line(c->ui->user,0,-1);
-    if(button(c,"roundtrip.loop","Start route loop",ready))request(c,CMD_RT_LOOP);
-    draw_text(c,"route.loop-hint","Every two rounds, wait here for a new ordinary target; scanning only while waiting");
+/* Render-only presentation; commands still enter the existing Game queue. */
+static int accent_button(Context *c,const char *key,const char *fallback,float width,float height,int selected,int enabled) {
+    char label[256];text(c,key,fallback,NULL,0,label,sizeof(label));
+    if(c->ui->struct_size>=offsetof(CabbirdUiServiceV1,button_selected)+sizeof(c->ui->button_selected) && c->ui->button_selected)
+        return c->ui->button_selected(c->ui->user,sv(label),width,height,selected,enabled)!=0;
+    return c->ui->button_enabled(c->ui->user,sv(label),width,height,enabled)!=0;
+}
+static void set_item_width(Context *c,float width) {
+    if(c->ui->struct_size>=offsetof(CabbirdUiServiceV1,set_next_item_width)+sizeof(c->ui->set_next_item_width) && c->ui->set_next_item_width)
+        c->ui->set_next_item_width(c->ui->user,width);
+}
+static void draw_route_status(Context *c,const RTSettings *s,const Model *m) {
+    char line[512],phase[128],seconds[48],cycles[48],point[48],count[48];
+    const RTState *r=&m->roundtrip;int active=rt_active(r);
     static const char *keys[]={"roundtrip.idle","route.to-point","route.loading","route.staying","roundtrip.done","roundtrip.failed","route.wait-target"};
     static const char *words[]={"Stopped","Going to point","Loading at point","Staying at point","Completed","Stopped by check","Waiting here for new targets"};
     int index=r->phase>=0 && r->phase<(int)COUNT_OF(keys)?r->phase:RT_FAILED;
@@ -1598,118 +1686,261 @@ static void draw_roundtrip(Context *c,RTSettings s,const Model *m,int health) {
     uint64_t now=active && waiting?waiting:GetTickCount64();
     uint64_t remaining=active && r->phase!=RT_WAIT_TARGET && r->deadline>now?(r->deadline-now+999)/1000:0;
     _snprintf(seconds,sizeof(seconds),"%llu",(unsigned long long)remaining);_snprintf(cycles,sizeof(cycles),"%llu",(unsigned long long)r->cycles);
-    _snprintf(point,sizeof(point),"%u",r->phase==RT_IDLE?0:r->index+1);_snprintf(count,sizeof(count),"%u",s.count);
+    _snprintf(point,sizeof(point),"%u",r->phase==RT_IDLE?0:r->index+1);_snprintf(count,sizeof(count),"%u",s->count);
     CabbirdStringViewV1 args[]={sv(phase),sv(point),sv(count),sv(seconds),sv(cycles)};
-    text(c,"roundtrip.status","Route: {0} | point {1}/{2} | {3}s | rounds {4}",args,5,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
+    text(c,"roundtrip.status","Route: {0} | point {1}/{2} | {3}s | rounds {4}",args,5,line,sizeof(line));ui_text(c,line);
     if(r->phase==RT_FAILED) {
         static const char *reason_keys[]={"roundtrip.reason-none","roundtrip.reason-stop","roundtrip.reason-map","roundtrip.reason-player","roundtrip.reason-points","roundtrip.reason-scan","roundtrip.reason-special","roundtrip.reason-teleport","roundtrip.reason-timeout","roundtrip.reason-changed","roundtrip.reason-away","roundtrip.reason-reverted","roundtrip.reason-refused"};
         static const char *reason_words[]={"Check the route","Stopped","Map unknown or different","Player snapshot unavailable","Add at least two distinct points on the current map","A complete fresh scan is required","Special target found: automatic actions stopped","Teleport failed or another request intervened","Teleport confirmation timed out","Settings or player changed","Player left the current point","Game reverted the teleport","Host refused the teleport; see log"};
         int reason=r->reason>=0 && r->reason<(int)COUNT_OF(reason_keys)?r->reason:RT_REASON_NONE;
         draw_text(c,reason_keys[reason],reason_words[reason]);
     }
+}
+static void draw_route_points(Context *c,const RTSettings *s,int record) {
+    char line[512],x[48],y[48],z[48],map[48],point[48];
+    for(uint32_t i=0;i<s->count;++i) {
+        const RTPoint *p=&s->points[i];_snprintf(point,sizeof(point),"%u",i+1);
+        _snprintf(map,sizeof(map),"%d",p->map);_snprintf(x,sizeof(x),"%.1f",p->position[0]);
+        _snprintf(y,sizeof(y),"%.1f",p->position[1]);_snprintf(z,sizeof(z),"%.1f",p->position[2]);
+        CabbirdStringViewV1 args[]={sv(point),sv(map),sv(x),sv(y),sv(z)};
+        text(c,"roundtrip.point","{0} | map {1} | XYZ {2}, {3}, {4}",args,5,line,sizeof(line));ui_text(c,line);
+        if(point_button(c,"route.up","Move up {0}",point,record && i>0))request(c,CMD_RT_UP+(int)i);
+        c->ui->same_line(c->ui->user,0,-1);
+        if(point_button(c,"route.down","Move down {0}",point,record && i+1<s->count))request(c,CMD_RT_DOWN+(int)i);
+        c->ui->same_line(c->ui->user,0,-1);
+        if(point_button(c,"route.delete","Delete {0}",point,record))request(c,CMD_RT_DELETE+(int)i);
+        if(i+1<s->count && c->ui->separator)c->ui->separator(c->ui->user);
+    }
+}
+static void draw_roundtrip(Context *c,RTSettings s,const Model *m,int health) {
+    char label[256],line[512],count[24],map[24];int active=rt_active(&m->roundtrip),edited=0;
+    if(!active)draw_route_status(c,&s,m);
+    _snprintf(count,sizeof(count),"%u",s.count);_snprintf(map,sizeof(map),"%d",m->map_id);
+    CabbirdStringViewV1 info[]={sv(count),sv(map)};
+    text(c,"route.overview","Points {0}/32 | current map {1}",info,2,line,sizeof(line));ui_text(c,line);
+    int record=!active && !m->mode && m->map_id>0 && !health;
+    if(button(c,"route.add","Add current position",record && s.count<RT_POINT_LIMIT))request(c,CMD_RT_ADD);
+    if(!active) {
+        if(m->mode)draw_text(c,"route.stop-to-edit","Stop clearing before adding, removing or reordering points");
+        else if(m->map_id<=0)draw_text(c,"roundtrip.reason-map","Map unknown or different");
+        else if(s.count<2)draw_text(c,"route.setup","Visit two places on this map, over 2 m apart, and add each current position");
+        else if(!rt_valid_points(&s,m->map_id))draw_text(c,"roundtrip.reason-points","Add at least two distinct points on the current map");
+        else if(health)draw_text(c,"route.scan-first","Wait for the game to finish loading, then scan again");
+        else if(m->state!=ST_READY && m->state!=ST_EMPTY)draw_text(c,"roundtrip.reason-scan","A complete fresh scan is required");
+    }
+    if(c->ui->separator)c->ui->separator(c->ui->user);
+    text(c,"route.stay","Stay at each point (s)",NULL,0,label,sizeof(label));
+    set_item_width(c,180);
+    edited|=c->ui->input_uint32(c->ui->user,sv(label),&s.stay_s,1,10);
+    text(c,"roundtrip.load","Load at each point (s)",NULL,0,label,sizeof(label));
+    set_item_width(c,180);
+    edited|=c->ui->input_uint32(c->ui->user,sv(label),&s.load_s,1,5);
+    if(edited)roundtrip_settings_changed(c,s);
+    int ready=!active && !edited && !health && m->mode!=1 && rt_valid_points(&s,m->map_id) && c->teleport &&
+        c->teleport->teleport && c->teleport->state && c->motion && c->motion->acquire && c->motion->release &&
+        (m->state==ST_READY || m->state==ST_EMPTY);
+    if(button(c,"roundtrip.once","Visit route once",ready))request(c,CMD_RT_ONCE);
+    c->ui->same_line(c->ui->user,0,-1);
+    if(accent_button(c,"roundtrip.loop","Start route loop",0,0,1,ready))request(c,CMD_RT_LOOP);
+    if(!active)draw_text(c,"route.loop-hint","Every two rounds, wait here for a new ordinary target; scanning only while waiting");
+    if(!active && !m->mode && rt_valid_points(&s,m->map_id))draw_text(c,"route.sweep-first","For clearing at each stop, start continuous sweep above before starting the route");
+    draw_route_export(c,s);
+    if(!s.count)return;
+    if(c->ui->separator)c->ui->separator(c->ui->user);
+    int record_points=record && !edited;
+    int child_ready=c->ui->struct_size>=offsetof(CabbirdUiServiceV1,end_child)+sizeof(c->ui->end_child) &&
+        c->ui->struct_size>=offsetof(CabbirdUiServiceV1,begin_child_auto_fit_y)+sizeof(c->ui->begin_child_auto_fit_y) &&
+        c->ui->begin_child_auto_fit_y && c->ui->end_child;
+    if(child_ready) {
+        int visible=c->ui->begin_child_auto_fit_y(c->ui->user,sv("butterfly-sweep.point-list"),0,240);
+        if(visible)draw_route_points(c,&s,record_points);
+        c->ui->end_child(c->ui->user);
+    } else draw_route_points(c,&s,record_points);
+}
+static void draw_activity(Context *c,const Model *m,int health,uint64_t busy) {
+    if(health==1)draw_text(c,"activity.stalled","Game heartbeat stalled - no callback for over 3 seconds");
+    else if(health==2)draw_text(c,"activity.scan-stalled","Scan overdue - the game callback has not completed");
+    else if(rt_active(&m->roundtrip))draw_text(c,"activity.route","Route active; stop above before moving manually");
+    else if(busy)draw_text(c,"activity.scanning","Scanning");
+    else if(m->mode && m->pending)draw_text(c,"activity.confirming","Waiting for synchronized death confirmation");
+    else if(m->mode==2 && m->state==ST_PLAYER)draw_text(c,"activity.wait-player","Continuous sweep paused while waiting for the player");
+    else if(m->mode==2 && !m->ordinary)draw_text(c,"activity.waiting","Running - waiting for new targets");
+    else if(m->mode==2)draw_text(c,"activity.running","Running - continuous sweep");
+    else if(m->mode==1)draw_text(c,"activity.batch","Running - clearing this group");
+    else draw_text(c,"activity.stopped","Stopped - scanning only");
+    static const char *keys[]={"state.idle","state.ready","state.empty","state.special","state.incomplete","state.binding","state.player","state.timeout","state.capacity","state.changed","state.error","state.source-empty","state.no-nearby","state.unsupported"};
+    static const char *words[]={"Stopped","Ready","No matching live targets","Special target found: sweep stopped","Incomplete target data: sweep stopped","Game binding unavailable","No authoritative player","Server death unconfirmed: sweep stopped","Observation capacity reached: reset counters","Scene, player or target changed: stopped","Native call failed: stopped","Host entity list is empty; stay in the world and scan again","No loaded targets inside this radius; move closer and scan again","Unsupported live target; sweep stopped"};
+    int st=m->state>=0 && m->state<(int)COUNT_OF(keys)?m->state:ST_ERROR;
+    if(st!=ST_IDLE && st!=ST_READY && st!=ST_EMPTY && !(m->mode==2 && st==ST_PLAYER))draw_text(c,keys[st],words[st]);
+    if(m->state==ST_SPECIAL && m->protected_count) {
+        char x[48],y[48],z[48],line[256];
+        _snprintf(x,sizeof(x),"%.1f",m->protected_position[0]);_snprintf(y,sizeof(y),"%.1f",m->protected_position[1]);_snprintf(z,sizeof(z),"%.1f",m->protected_position[2]);
+        CabbirdStringViewV1 xyz[]={sv(x),sv(y),sv(z)};
+        text(c,"special.position","Special target position: {0}, {1}, {2}",xyz,3,line,sizeof(line));ui_text(c,line);
+    }
+}
+static void draw_toolbar(Context *c,const Settings *s,const Model *m,int health) {
+    int ready=!health && !c->settings_pending && !c->rt_settings_pending && m->scans && !m->pending && !m->mode && !rt_active(&m->roundtrip) &&
+        (m->state==ST_READY || m->state==ST_EMPTY || m->state==ST_NO_NEARBY);
+    float width=790,height=540;if(c->ui->get_window_size)c->ui->get_window_size(c->ui->user,&width,&height);
+    if(c->ui->begin_table(c->ui->user,sv("sweep.actions"),width<680?2:4,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,0)) {
+        c->ui->table_next_row(c->ui->user);c->ui->table_next_column(c->ui->user);
+        if(accent_button(c,"action.scan","Scan",-1,36,0,1))request(c,CMD_SCAN);
+        c->ui->table_next_column(c->ui->user);
+        if(accent_button(c,"action.once","Clear current group",-1,36,0,ready))request(c,CMD_ONCE);
+        c->ui->table_next_column(c->ui->user);
+        if(accent_button(c,"action.continuous","Continuous",-1,36,1,ready))request(c,CMD_CONTINUOUS);
+        c->ui->table_next_column(c->ui->user);
+        if(accent_button(c,"action.stop","Stop",-1,36,m->mode || rt_active(&m->roundtrip),1))request(c,CMD_STOP);
+        c->ui->end_table(c->ui->user);
+    }
+    char key[128],radius[48],line[256];hotkey_name(c,s->hotkey,key,sizeof(key));_snprintf(radius,sizeof(radius),"%.0f",s->radius);
+    CabbirdStringViewV1 info[]={sv(key),sv(radius)};
+    text(c,"action.toolbar-info","Start/stop {0} | radius {1} m",info,2,line,sizeof(line));ui_text(c,line);
+    if(!m->scans && !health)draw_text(c,"action.quick-guide","Scan to refresh targets, then clear once or start continuous sweep; special targets stop automation");
+    if(c->ui->separator)c->ui->separator(c->ui->user);
+}
+static void draw_sweep_page(Context *c,const Model *m,const DailyStats *daily,int daily_ready) {
+    char a[48],b[48],d[48],line[512];
+    if(daily_ready) {
+        uint64_t total=0;for(size_t i=0;i<SWEEP_TARGET_COUNT;++i)total+=daily->kills[i];
+        _snprintf(a,sizeof(a),"%04u-%02u-%02u",daily->day/10000,(daily->day/100)%100,daily->day%100);
+        _snprintf(b,sizeof(b),"%llu",(unsigned long long)total);
+        CabbirdStringViewV1 summary[]={sv(a),sv(b)};
+        text(c,"stats.daily","Today {0} | confirmed kills {1}",summary,2,line,sizeof(line));ui_text(c,line);
+    }
+    _snprintf(a,sizeof(a),"%zu",m->ordinary);_snprintf(b,sizeof(b),"%zu",m->protected_count);_snprintf(d,sizeof(d),"%u",m->pending);
+    CabbirdStringViewV1 live[]={sv(a),sv(b),sv(d)};
+    text(c,"stats.live","In range: ordinary {0} | special {1} | pending {2}",live,3,line,sizeof(line));ui_text(c,line);
+    if(m->unconfirmed)draw_text(c,"stats.unconfirmed","Some requests lack sync confirmation; scanning continues and those individuals will not be requested again");
+    if(c->ui->separator)c->ui->separator(c->ui->user);
+    if(c->ui->begin_table(c->ui->user,sv("species"),4,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,0)) {
+        c->ui->table_next_row(c->ui->user);c->ui->table_next_column(c->ui->user);draw_text(c,"table.species","Species");
+        c->ui->table_next_column(c->ui->user);draw_text(c,"table.id","ID");
+        c->ui->table_next_column(c->ui->user);draw_text(c,"table.nearby","In range");
+        c->ui->table_next_column(c->ui->user);draw_text(c,"table.daily","Today");
+        for(size_t i=0;i<COUNT_OF(sweep_targets);++i) {
+            const SweepTarget *target=&sweep_targets[i];unsigned normal=0,special=0;
+            for(size_t j=0;j<m->species_count;++j)if(m->species[j].config==(uint32_t)target->config_id){normal=m->species[j].ordinary;special=m->species[j].special;break;}
+            c->ui->table_next_row(c->ui->user);c->ui->table_next_column(c->ui->user);ui_text(c,target->name);
+            c->ui->table_next_column(c->ui->user);_snprintf(line,sizeof(line),"%d",target->config_id);ui_text(c,line);
+            c->ui->table_next_column(c->ui->user);_snprintf(a,sizeof(a),"%u",normal);_snprintf(b,sizeof(b),"%u",special);
+            CabbirdStringViewV1 counts[]={sv(a),sv(b)};text(c,"table.count","Ordinary {0} / special {1}",counts,2,line,sizeof(line));ui_text(c,line);
+            c->ui->table_next_column(c->ui->user);
+            if(daily_ready)_snprintf(a,sizeof(a),"%u",daily->kills[i]);else strcpy(a,"-");
+            CabbirdStringViewV1 today[]={sv(a)};text(c,"table.daily-kills","Today {0}",today,1,line,sizeof(line));ui_text(c,line);
+        }
+        c->ui->end_table(c->ui->user);
+    }
+}
+static void draw_settings_page(Context *c,Settings s) {
+    char label[256];int edited=0;
+    draw_text(c,"settings.display-heading","Target markers");
+    text(c,"settings.show-targets","Show targets",NULL,0,label,sizeof(label));edited|=c->ui->checkbox(c->ui->user,sv(label),&s.show_targets);
+    text(c,"settings.special-only","Only special targets",NULL,0,label,sizeof(label));edited|=c->ui->checkbox(c->ui->user,sv(label),&s.special_only);
+    if(c->ui->separator)c->ui->separator(c->ui->user);
+    draw_text(c,"settings.sweep-heading","Clearing parameters");
+    text(c,"settings.radius","Radius (m)",NULL,0,label,sizeof(label));
+    set_item_width(c,180);
+    float radius=(float)s.radius;if(c->ui->slider_float(c->ui->user,sv(label),&radius,1,400)){s.radius=radius;edited=1;}
+    text(c,"settings.interval","Scan interval (ms)",NULL,0,label,sizeof(label));
+    set_item_width(c,180);
+    edited|=c->ui->input_uint32(c->ui->user,sv(label),&s.interval_ms,250,1000);
+    text(c,"settings.batch","Native calls per scan",NULL,0,label,sizeof(label));
+    set_item_width(c,180);
+    edited|=c->ui->input_uint32(c->ui->user,sv(label),&s.batch,1,4);
+    if(edited)settings_changed(c,s);
+    draw_text(c,"settings.auto-save","Changes save automatically; changing clearing parameters or route times stops automatic actions");
+    if(c->ui->separator)c->ui->separator(c->ui->user);
+    draw_hotkey(c,&s);
+}
+static void draw_diagnostics_page(Context *c,const Model *m,uint64_t now,uint64_t finished,uint64_t ticks) {
+    char a[48],b[48],d[48],e[48],f[48],g[48],line[512];
+    _snprintf(a,sizeof(a),"%llu",(unsigned long long)ticks);
+    if(finished)_snprintf(b,sizeof(b),"%.1f",(double)(now>=finished?now-finished:0)/1000.0);else strcpy(b,"-");
+    _snprintf(d,sizeof(d),"%.2f",m->scan_ms);_snprintf(e,sizeof(e),"%u",m->pending);
+    CabbirdStringViewV1 heartbeat[]={sv(a),sv(b),sv(d),sv(e)};
+    text(c,"activity.heartbeat","Game ticks {0} | last scan {1}s ago | {2}ms | pending {3}",heartbeat,4,line,sizeof(line));ui_text(c,line);
+    _snprintf(a,sizeof(a),"%u",m->source_count);_snprintf(b,sizeof(b),"%u",m->monster_count);
+    _snprintf(d,sizeof(d),"%u",m->nearby_count);_snprintf(e,sizeof(e),"%zu",m->rows);_snprintf(f,sizeof(f),"%u",m->read_failures);
+    CabbirdStringViewV1 scan_values[]={sv(a),sv(b),sv(d),sv(e),sv(f)};
+    text(c,"scan.summary","Loaded {0} | monsters {1} | in radius {2} | readable {3} | failures {4}",scan_values,5,line,sizeof(line));ui_text(c,line);
+    if(m->detail[0]){CabbirdStringViewV1 reason[]={sv(m->detail)};text(c,"scan.failure","Scan blocked: {0}",reason,1,line,sizeof(line));ui_text(c,line);}
+    _snprintf(a,sizeof(a),"%llu",(unsigned long long)m->observed);_snprintf(b,sizeof(b),"%llu",(unsigned long long)m->requested);
+    _snprintf(d,sizeof(d),"%llu",(unsigned long long)m->local_dead);_snprintf(e,sizeof(e),"%llu",(unsigned long long)m->sync_dead);
+    _snprintf(f,sizeof(f),"%llu",(unsigned long long)m->unconfirmed);_snprintf(g,sizeof(g),"%zu",m->ordinary);
+    CabbirdStringViewV1 values[]={sv(a),sv(b),sv(d),sv(e),sv(f),sv(g)};
+    text(c,"stats.summary","Observed {0} | native requests {1} | local deaths {2} | sync deaths {3} | unconfirmed {4} | ordinary now {5}",values,6,line,sizeof(line));ui_text(c,line);
     if(m->comparison_ready) {
         const RTCompare *cmp=&m->comparison;
         if(cmp->first)draw_text(c,"route.first","First observation at this point");
         else {
-            _snprintf(x,sizeof(x),"%zu",cmp->same);_snprintf(y,sizeof(y),"%zu",cmp->observed);_snprintf(z,sizeof(z),"%zu",cmp->missing);
-            CabbirdStringViewV1 values[]={sv(x),sv(y),sv(z)};
-            text(c,"roundtrip.comparison","Server UID: same {0} | newly observed {1} | missing UID {2}",values,3,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
+            _snprintf(a,sizeof(a),"%zu",cmp->same);_snprintf(b,sizeof(b),"%zu",cmp->observed);_snprintf(d,sizeof(d),"%zu",cmp->missing);
+            CabbirdStringViewV1 comparison[]={sv(a),sv(b),sv(d)};
+            text(c,"roundtrip.comparison","Server UID: same {0} | newly observed {1} | missing UID {2}",comparison,3,line,sizeof(line));ui_text(c,line);
         }
         if(!cmp->comparable && !cmp->first)draw_text(c,"roundtrip.incomparable","UID samples are not comparable");
     }
+    if(c->ui->separator)c->ui->separator(c->ui->user);
+    if(button(c,"action.reset","Reset observations",!m->mode && !rt_active(&m->roundtrip)))request(c,CMD_RESET);
+    draw_text(c,"action.reset-hint","Resets this session's observation ledger only; daily kills and saved routes are kept");
+}
+static int ui_tabs_available(const CabbirdUiServiceV1 *ui) {
+    return ui->struct_size>=offsetof(CabbirdUiServiceV1,end_tab_bar)+sizeof(ui->end_tab_bar) &&
+        ui->struct_size>=offsetof(CabbirdUiServiceV1,end_tab_item)+sizeof(ui->end_tab_item) &&
+        ui->struct_size>=offsetof(CabbirdUiServiceV1,begin_tab_item)+sizeof(ui->begin_tab_item) &&
+        ui->begin_tab_bar && ui->end_tab_bar && ui->begin_tab_item && ui->end_tab_item;
+}
+static int begin_tab_item(Context *c,const char *key,const char *fallback) {
+    char label[128];text(c,key,fallback,NULL,0,label,sizeof(label));
+    return c->ui->begin_tab_item(c->ui->user,sv(label),NULL,CABBIRD_UI_TAB_ITEM_V1_NONE,1);
 }
 static void CABBIRD_CALL draw(void *raw,const CabbirdUiServiceV1 *unused) {
     (void)unused;Context *c=(Context*)raw;
     if(!InterlockedCompareExchange(&c->started,0,0))return;
     commit_settings(c,0);commit_roundtrip_settings(c,0);
-    int visible=0;
-    if(!OK(c->windows->begin(c->windows->user,c->window,0,&visible)))return;
+    int visible=0;if(!OK(c->windows->begin(c->windows->user,c->window,0,&visible)))return;
     if(!visible){InterlockedExchange(&c->capturing_hotkey,0);c->windows->end(c->windows->user,c->window);return;}
-    Settings s;RTSettings rs;Model m;int save_error;
+    Settings s;RTSettings rs;Model m;DailyStats daily;int save_error,daily_ready,daily_error;
     if(!TryAcquireSRWLockShared(&c->lock)){c->windows->end(c->windows->user,c->window);return;}
-    s=c->settings;rs=c->rt_settings;m=c->published;save_error=c->save_error;ReleaseSRWLockShared(&c->lock);
+    s=c->settings;rs=c->rt_settings;m=c->published;save_error=c->save_error;
+    daily=c->daily;daily_ready=c->daily_ready;daily_error=c->daily_error;ReleaseSRWLockShared(&c->lock);
     if(c->settings_pending)s=c->pending_settings;
     if(c->rt_settings_pending){rs.stay_s=c->pending_rt_settings.stay_s;rs.load_s=c->pending_rt_settings.load_s;}
-    uint64_t now=GetTickCount64();
-    uint64_t beat=(uint64_t)InterlockedCompareExchange64(&c->heartbeat_ms,0,0);
+    uint64_t now=GetTickCount64(),beat=(uint64_t)InterlockedCompareExchange64(&c->heartbeat_ms,0,0);
     uint64_t busy=(uint64_t)InterlockedCompareExchange64(&c->scan_started_ms,0,0);
     uint64_t finished=(uint64_t)InterlockedCompareExchange64(&c->completed_ms,0,0);
+    uint64_t ticks=(uint64_t)InterlockedCompareExchange64(&c->game_ticks,0,0);
     int health=sweep_health(now,beat,busy,finished,s.interval_ms);
-    draw_text(c,"target.fixed","Fixed targets: three butterflies and three night bats");
-    if(health==1)draw_text(c,"activity.stalled","Game heartbeat stalled - no callback for over 3 seconds");
-    else if(health==2)draw_text(c,"activity.scan-stalled","Scan overdue - the game callback has not completed");
-    else if(busy)draw_text(c,"activity.scanning","Scanning");
-    else if(m.mode && m.pending)draw_text(c,"activity.confirming","Waiting for synchronized death confirmation");
-    else if(m.mode==2 && m.state==ST_PLAYER)draw_text(c,"activity.wait-player","Continuous sweep paused while waiting for the player");
-    else if(m.mode==2 && !m.ordinary)draw_text(c,"activity.waiting","Running - waiting for new targets");
-    else if(m.mode==2)draw_text(c,"activity.running","Running - continuous sweep");
-    else if(m.mode==1)draw_text(c,"activity.batch","Running - clearing this group");
-    else draw_text(c,"activity.stopped","Stopped - scanning only");
-    char a[48],b[48],d[48],e[48],f[48],g[48],line[512],label[256];
-    _snprintf(a,sizeof(a),"%llu",(unsigned long long)InterlockedCompareExchange64(&c->game_ticks,0,0));
-    if(finished)_snprintf(b,sizeof(b),"%.1f",(double)(now>=finished?now-finished:0)/1000.0);else strcpy(b,"-");
-    _snprintf(d,sizeof(d),"%.2f",m.scan_ms);_snprintf(e,sizeof(e),"%u",m.pending);
-    CabbirdStringViewV1 heartbeat[]={sv(a),sv(b),sv(d),sv(e)};
-    text(c,"activity.heartbeat","Game ticks {0} | last scan {1}s ago | {2}ms | pending {3}",heartbeat,4,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
-    int edited=0;
-    text(c,"settings.show-targets","Show targets",NULL,0,label,sizeof(label));
-    edited|=c->ui->checkbox(c->ui->user,sv(label),&s.show_targets);
-    text(c,"settings.special-only","Only special targets",NULL,0,label,sizeof(label));
-    edited|=c->ui->checkbox(c->ui->user,sv(label),&s.special_only);
-    text(c,"settings.radius","Radius (m)",NULL,0,label,sizeof(label));
-    float radius=(float)s.radius;if(c->ui->slider_float(c->ui->user,sv(label),&radius,1,400)){s.radius=radius;edited=1;}
-    text(c,"settings.interval","Scan interval (ms)",NULL,0,label,sizeof(label));
-    edited|=c->ui->input_uint32(c->ui->user,sv(label),&s.interval_ms,250,1000);
-    text(c,"settings.batch","Native calls per scan",NULL,0,label,sizeof(label));
-    edited|=c->ui->input_uint32(c->ui->user,sv(label),&s.batch,1,4);
-    if(edited)settings_changed(c,s);
-    draw_hotkey(c,&s);
-    int ready=!edited && !health && m.scans && !m.pending &&
-        (m.state==ST_READY || m.state==ST_EMPTY || m.state==ST_NO_NEARBY);
-    if(button(c,"action.scan","Scan",1))request(c,CMD_SCAN);
-    c->ui->same_line(c->ui->user,0,-1);
-    if(button(c,"action.once","Clear current group",ready && !m.mode && !rt_active(&m.roundtrip)))request(c,CMD_ONCE);
-    c->ui->same_line(c->ui->user,0,-1);
-    if(button(c,"action.continuous","Continuous",ready && !m.mode && !rt_active(&m.roundtrip)))request(c,CMD_CONTINUOUS);
-    c->ui->same_line(c->ui->user,0,-1);
-    if(button(c,"action.stop","Stop",1))request(c,CMD_STOP);
-    if(button(c,"action.reset","Reset observations",!m.mode && !rt_active(&m.roundtrip)))request(c,CMD_RESET);
-    draw_roundtrip(c,rs,&m,health);
-    static const char *keys[]={"state.idle","state.ready","state.empty","state.special","state.incomplete","state.binding","state.player","state.timeout","state.capacity","state.changed","state.error","state.source-empty","state.no-nearby","state.unsupported"};
-    static const char *fallbacks[]={"Stopped","Ready","No matching live targets","Special target found: sweep stopped","Incomplete target data: sweep stopped","Game binding unavailable","No authoritative player","Server death unconfirmed: sweep stopped","Observation capacity reached: reset counters","Scene, player or target changed: stopped","Native call failed: stopped","Host entity list is empty; stay in the world and scan again","No loaded targets inside this radius; move closer and scan again","Unsupported live target; sweep stopped"};
-    int st=m.state>=0 && m.state<(int)COUNT_OF(keys)?m.state:ST_ERROR;
-    if(st!=ST_IDLE && st!=ST_READY && st!=ST_EMPTY && !(m.mode==2 && st==ST_PLAYER))draw_text(c,keys[st],fallbacks[st]);
-    if((m.state==ST_INCOMPLETE || m.state==ST_UNSUPPORTED) && m.detail[0]){
-        CabbirdStringViewV1 reason[]={sv(m.detail)};
-        text(c,"scan.failure","Scan blocked: {0}",reason,1,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
-    }
+    draw_toolbar(c,&s,&m,health);draw_activity(c,&m,health,busy);
+    if(rt_active(&m.roundtrip) || m.roundtrip.phase==RT_FAILED)draw_route_status(c,&rs,&m);
     if(save_error)draw_text(c,"state.save","Settings were not saved; see diagnostics");
-    _snprintf(a,sizeof(a),"%llu",(unsigned long long)m.observed);_snprintf(b,sizeof(b),"%llu",(unsigned long long)m.requested);
-    _snprintf(d,sizeof(d),"%llu",(unsigned long long)m.local_dead);_snprintf(e,sizeof(e),"%llu",(unsigned long long)m.sync_dead);
-    _snprintf(f,sizeof(f),"%llu",(unsigned long long)m.unconfirmed);_snprintf(g,sizeof(g),"%zu",m.ordinary);
-    CabbirdStringViewV1 values[]={sv(a),sv(b),sv(d),sv(e),sv(f),sv(g)};
-    text(c,"stats.summary","Observed {0} | native requests {1} | local deaths {2} | sync deaths {3} | unconfirmed {4} | ordinary now {5}",values,6,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
-    _snprintf(a,sizeof(a),"%u",m.source_count);_snprintf(b,sizeof(b),"%u",m.monster_count);
-    _snprintf(d,sizeof(d),"%u",m.nearby_count);_snprintf(e,sizeof(e),"%zu",m.rows);_snprintf(f,sizeof(f),"%u",m.read_failures);
-    CabbirdStringViewV1 scan_values[]={sv(a),sv(b),sv(d),sv(e),sv(f)};
-    text(c,"scan.summary","Loaded {0} | monsters {1} | in radius {2} | readable {3} | failures {4}",scan_values,5,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
-    if(m.unconfirmed)draw_text(c,"stats.unconfirmed","Some requests lack sync confirmation; scanning continues and those individuals will not be requested again");
-    if(m.state==ST_SPECIAL && m.protected_count){
-        _snprintf(a,sizeof(a),"%.1f",m.protected_position[0]);_snprintf(b,sizeof(b),"%.1f",m.protected_position[1]);_snprintf(d,sizeof(d),"%.1f",m.protected_position[2]);
-        CabbirdStringViewV1 xyz[]={sv(a),sv(b),sv(d)};
-        text(c,"special.position","Special target position: {0}, {1}, {2}",xyz,3,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
-    }
-    if(c->ui->begin_table(c->ui->user,sv("species"),3,CABBIRD_UI_TABLE_V1_SIZING_STRETCH_PROP,0,0)) {
-        for(size_t i=0;i<COUNT_OF(sweep_targets);++i) {
-            const SweepTarget *target=&sweep_targets[i];unsigned normal=0,special=0;
-            for(size_t j=0;j<m.species_count;++j)if(m.species[j].config==(uint32_t)target->config_id){normal=m.species[j].ordinary;special=m.species[j].special;break;}
-            c->ui->table_next_row(c->ui->user);c->ui->table_next_column(c->ui->user);c->ui->text(c->ui->user,sv(target->name));
-            c->ui->table_next_column(c->ui->user);_snprintf(line,sizeof(line),"%d",target->config_id);c->ui->text(c->ui->user,sv(line));
-            c->ui->table_next_column(c->ui->user);_snprintf(a,sizeof(a),"%u",normal);_snprintf(b,sizeof(b),"%u",special);
-            CabbirdStringViewV1 counts[]={sv(a),sv(b)};text(c,"table.count","Ordinary {0} / special {1}",counts,2,line,sizeof(line));c->ui->text(c->ui->user,sv(line));
+    if(daily_error==1)draw_text(c,"stats.daily-read-error","Daily statistics could not be read; stored data was left unchanged");
+    else if(daily_error==2)draw_text(c,"stats.daily-save-error","Daily statistics were not saved; counts are retained in memory");
+    else if(daily_error==3)draw_text(c,"stats.daily-full","A daily species counter reached its limit");
+    int tabs=ui_tabs_available(c->ui);
+    int settings_visible=0;
+    if(!tabs || c->ui->begin_tab_bar(c->ui->user,sv("butterfly-sweep.tabs"),CABBIRD_UI_TAB_BAR_V1_FITTING_POLICY_RESIZE_DOWN)) {
+        static const char *keys[]={"ui.tab-sweep","ui.tab-route","ui.tab-settings","ui.tab-diagnostics"};
+        static const char *names[]={"Overview","Route","Settings","Diagnostics"};
+        for(int page=0;page<4;++page) {
+            if(tabs && !begin_tab_item(c,keys[page],names[page]))continue;
+            int child=tabs && c->ui->struct_size>=offsetof(CabbirdUiServiceV1,end_child)+sizeof(c->ui->end_child) &&
+                c->ui->struct_size>=offsetof(CabbirdUiServiceV1,begin_child_auto_fit_y)+sizeof(c->ui->begin_child_auto_fit_y) &&
+                c->ui->end_child && c->ui->begin_child_auto_fit_y;
+            int body_visible=!child || c->ui->begin_child_auto_fit_y(c->ui->user,sv(names[page]),0,0);
+            if(body_visible) {
+                if(page==0)draw_sweep_page(c,&m,&daily,daily_ready);
+                else if(page==1)draw_roundtrip(c,rs,&m,health);
+                else if(page==2){settings_visible=1;draw_settings_page(c,s);}
+                else draw_diagnostics_page(c,&m,now,finished,ticks);
+            }
+            if(child)c->ui->end_child(c->ui->user);
+            if(tabs)c->ui->end_tab_item(c->ui->user);
         }
-        c->ui->end_table(c->ui->user);
+        if(tabs)c->ui->end_tab_bar(c->ui->user);
     }
+    if(!settings_visible)InterlockedExchange(&c->capturing_hotkey,0);
     c->windows->end(c->windows->user,c->window);
 }
 
@@ -1762,6 +1993,17 @@ static CabbirdStatusV1 CABBIRD_CALL load(const CabbirdHostApiV1 *h,void **out) {
     CabbirdByteSpanV1 rb={(const uint8_t*)rt_schema,sizeof(rt_schema)-1};
     r=c->config->register_schema(c->config->user,sv(RT_CONFIG_ID),1,rb,&c->rt_schema);
     if(!OK(r)){c->config->unregister_schema(c->config->user,c->schema);HeapFree(GetProcessHeap(),0,c);return r;}
+    static const char daily_schema[]="{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"day\",\"kills\"],\"properties\":{\"day\":{\"type\":\"integer\",\"minimum\":16010101,\"maximum\":99991231},\"kills\":{\"type\":\"object\",\"required\":[\"310014\",\"310015\",\"310016\",\"310857\",\"310858\",\"310859\"],\"maxProperties\":6,\"additionalProperties\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295}}}}";
+    r=c->config->register_schema(c->config->user,sv(DAILY_CONFIG_ID),1,
+        (CabbirdByteSpanV1){(const uint8_t*)daily_schema,sizeof(daily_schema)-1},&c->daily_schema);
+    if(!OK(r)) {
+        c->config->unregister_schema(c->config->user,c->rt_schema);
+        c->config->unregister_schema(c->config->user,c->schema);HeapFree(GetProcessHeap(),0,c);return r;
+    }
+    if(!restore_daily(c)) {
+        c->daily_ready=0;c->daily_error=1;
+        log_detail(c,"daily-restore","invalid saved statistics; original data preserved and daily counting paused");
+    }
     c->rt_settings=(RTSettings){.stay_s=60,.load_s=3};
     if(!restore_roundtrip(c))log_detail(c,"route-settings","invalid saved settings; defaults restored without starting");
     sweep_catalog_defaults(&c->catalog);
@@ -1797,15 +2039,17 @@ static CabbirdStatusV1 CABBIRD_CALL stop(void *raw,uint32_t deadline) {
     InterlockedExchange(&c->export_pending,0);
     if(c->settings_revision!=c->saved_revision && !save_now(c))result=status(5,"settings flush failed");
     if(c->rt_settings_revision!=c->rt_saved_revision && !save_roundtrip_now(c))result=status(5,"roundtrip settings flush failed");
+    if(!save_daily_now(c))result=status(5,"daily statistics flush failed");
     if(c->window.id){CabbirdStatusV1 r=c->windows->release_window(c->windows->user,c->window);if(!OK(r) && r.code!=CABBIRD_STATUS_V1_NOT_FOUND)result=r;else c->window.id=0;}
     if(c->schema.id){CabbirdStatusV1 r=c->config->unregister_schema(c->config->user,c->schema);if(!OK(r) && r.code!=CABBIRD_STATUS_V1_NOT_FOUND)result=r;else c->schema.id=0;}
     if(c->rt_schema.id){CabbirdStatusV1 r=c->config->unregister_schema(c->config->user,c->rt_schema);if(!OK(r) && r.code!=CABBIRD_STATUS_V1_NOT_FOUND)result=r;else c->rt_schema.id=0;}
+    if(c->daily_schema.id){CabbirdStatusV1 r=c->config->unregister_schema(c->config->user,c->daily_schema);if(!OK(r) && r.code!=CABBIRD_STATUS_V1_NOT_FOUND)result=r;else c->daily_schema.id=0;}
     return result;
 }
 static void CABBIRD_CALL unload(void *raw) {if(raw)HeapFree(GetProcessHeap(),0,raw);}
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1 *d) {
     if(!d || d->struct_size<sizeof(*d) || d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return status(1,"invalid plugin descriptor");
-    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.5.5");
+    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.5.7");
     d->on_load=load;d->on_start=start;d->on_stop=stop;d->on_unload=unload;d->on_update=update;d->on_draw=draw;
     return status(0,NULL);
 }

@@ -112,7 +112,10 @@ static CabbirdUnityPlayerWriteResultV1 teleport_result;
 static uint32_t teleport_submissions,teleport_next_sequence;static int teleport_refuse,keep_old_result,in_game;static int32_t map_id=77;
 static CabbirdUnityPlayerWriteRequestV1 submitted_requests[16];
 static unsigned rt_config_writes,registered_schemas,released_schemas;
-static unsigned schema_refs[5];
+static unsigned schema_refs[6];
+static const char *restore_daily_json;
+static char saved_daily_json[1024];
+static unsigned daily_config_writes;
 static const char *input_edit;static uint32_t input_value,last_rt_stay,last_rt_load;
 static uint32_t configured_interval,configured_batch,last_interval,last_batch;
 static int configured_show,configured_special,last_show,last_special,window_open,in_render;
@@ -257,13 +260,14 @@ static CabbirdStatusV1 schema(void *u,CabbirdStringViewV1 id,uint32_t v,CabbirdB
  (void)u;char doc[2048];++registered_schemas;assert(v==1&&b.size<sizeof(doc));memcpy(doc,b.data,b.size);doc[b.size]=0;
  if(eq(id,"sweep-settings")){assert(strstr(doc,"\"radius\"")&&strstr(doc,"\"showTargets\"")&&strstr(doc,"\"specialOnly\""));h->id=2;}
  else if(eq(id,"route-settings")){assert(strstr(doc,"\"points\"")&&strstr(doc,"\"staySeconds\""));h->id=3;}
+ else if(eq(id,"daily-stats")){assert(strstr(doc,"\"day\"")&&strstr(doc,"\"kills\"")&&strstr(doc,"\"310859\""));h->id=5;}
  else {assert(eq(id,"roundtrip-settings")&&strstr(doc,"\"object\""));h->id=4;}
  ++schema_refs[h->id];
  return S(0);
 }
 static CabbirdStatusV1 config_read(void *u,CabbirdStringViewV1 id,uint32_t *v,CabbirdMutableByteSpanV1 b,size_t *n){
  (void)u;assert(!in_render);++config_reads;char doc[1024];const char *source=NULL;
- assert(schema_refs[eq(id,"sweep-settings")?2:eq(id,"route-settings")?3:4]);
+ assert(schema_refs[eq(id,"sweep-settings")?2:eq(id,"route-settings")?3:eq(id,"daily-stats")?5:4]);
  if(eq(id,"sweep-settings")){
   if(config_missing)return S(3);
   int len=snprintf(doc,sizeof(doc),"{\"targetConfigId\":%u,\"intervalMs\":%u,\"batchLimit\":%u,\"radius\":%.2f",configured_target,configured_interval,configured_batch,configured_radius);
@@ -272,12 +276,14 @@ static CabbirdStatusV1 config_read(void *u,CabbirdStringViewV1 id,uint32_t *v,Ca
   if(configured_special>=0)len+=snprintf(doc+len,sizeof(doc)-(size_t)len,",\"specialOnly\":%s",configured_special?"true":"false");
   assert((size_t)len+2<sizeof(doc));strcpy(doc+len,"}");source=restore_json?restore_json:doc;
  } else if(eq(id,"route-settings")){if(!restore_rt_json)return S(3);source=restore_rt_json;}
+  else if(eq(id,"daily-stats")){if(!restore_daily_json)return S(3);source=restore_daily_json;}
   else {assert(eq(id,"roundtrip-settings"));++legacy_reads;source=restore_legacy_json?restore_legacy_json:"{\"intervalSeconds\":60,\"dwellSeconds\":5,\"loadSeconds\":3,\"aMap\":0,\"aX\":0,\"aY\":0,\"aZ\":0,\"bMap\":0,\"bX\":0,\"bY\":0,\"bZ\":0}";}
  *n=strlen(source);*v=1;if(b.size<*n)return S(4);memcpy(b.data,source,*n);return S(0);
 }
 static CabbirdStatusV1 config_write(void *u,CabbirdStringViewV1 id,uint32_t v,CabbirdByteSpanV1 b){
  (void)u;assert(!in_render&&v==1);if(write_fail)return S(5);
  if(eq(id,"sweep-settings")){assert(b.size<sizeof(saved_json));++config_writes;memcpy(saved_json,b.data,b.size);saved_json[b.size]=0;}
+ else if(eq(id,"daily-stats")){assert(b.size<sizeof(saved_daily_json));++daily_config_writes;memcpy(saved_daily_json,b.data,b.size);saved_daily_json[b.size]=0;}
  else {++rt_config_writes;assert(eq(id,"route-settings")&&b.size<sizeof(saved_rt_json));memcpy(saved_rt_json,b.data,b.size);saved_rt_json[b.size]=0;}
  return S(0);
 }
@@ -416,7 +422,7 @@ static CabbirdUnityPlayerTeleportServiceV1 teleport_s;
 
 static CabbirdUnityEntitiesServiceV1 entity_s={.struct_size=sizeof(entity_s),.service_version=1,.generation=generation,.entity_count=count_,.entity_at=at,.set_want_labels=want_labels};
 static CabbirdIl2CppServiceV1 runtime_s={.struct_size=sizeof(runtime_s),.service_version=1,.with_runtime=with_runtime};
-static CabbirdStatusV1 unregister_schema(void *u,CabbirdGenerationHandleV1 h){(void)u;assert(h.id>=2&&h.id<=4&&schema_refs[h.id]);--schema_refs[h.id];++released_schemas;return S(0);}
+static CabbirdStatusV1 unregister_schema(void *u,CabbirdGenerationHandleV1 h){(void)u;assert(h.id>=2&&h.id<=5&&schema_refs[h.id]);--schema_refs[h.id];++released_schemas;return S(0);}
 static CabbirdConfigServiceV1 config_s={.struct_size=sizeof(config_s),.service_version=1,.register_schema=schema,.unregister_schema=unregister_schema,.read=config_read,.write_atomic=config_write};
 static CabbirdJsonServiceV1 json_s={.struct_size=sizeof(json_s),.service_version=1,.parse=parse,.release=json_release,.object_find=find,.number_value=number,.boolean_value=boolean_value,.array_size=array_size,.array_item=array_item};
 static CabbirdSchedulerServiceV1 scheduler_s={.struct_size=sizeof(scheduler_s),.service_version=1,.schedule=schedule,.cancel=cancel_save};
@@ -436,6 +442,7 @@ static void init(void){
  input_snapshot=(CabbirdInputSnapshotV1){.struct_size=sizeof(input_snapshot)};ui_frame_flags=CABBIRD_UI_FRAME_V1_WINDOW_FOCUSED;
  teleport_s=(CabbirdUnityPlayerTeleportServiceV1){.struct_size=sizeof(teleport_s),.service_version=1,.teleport=tele_submit,.state=tele_state};
  teleport_result=(CabbirdUnityPlayerWriteResultV1){0};teleport_submissions=0;teleport_next_sequence=1;teleport_refuse=0;map_id=77;keep_old_result=0;in_game=0;
+ daily_config_writes=0;restore_daily_json=NULL;saved_daily_json[0]=0;
  rt_config_writes=registered_schemas=released_schemas=0;memset(schema_refs,0,sizeof(schema_refs));input_edit=NULL;input_value=last_rt_stay=last_rt_load=0;
  world_fields[0].flags=0x10;world_fields[0].type.name="Azur.Gameplay.World.Service.SceneService";
  scene_fields[0].flags=map_fields[0].flags=local_fields[0].flags=0;
@@ -528,6 +535,48 @@ static void set_row(unsigned i,int32_t config,double x){
   .entity_id=(uint64_t)(uintptr_t)&data[i],.kind=CABBIRD_UNITY_ENTITY_V1_KIND_MONSTER,.bounds_center={x,0,0}};
 }
 #include "../.temp/route_scenarios.h"
+static int selected_ui_tab,hidden_ui_child;
+static unsigned begun_ui_tabs,ended_ui_tabs,begun_ui_bars,ended_ui_bars,begun_ui_children,ended_ui_children;
+static char ui_buttons[4096];
+static int traced_button_(void *u,CabbirdStringViewV1 label,float w,float h,int enabled){
+ size_t n=strlen(ui_buttons);assert(n+label.size+2<sizeof(ui_buttons));memcpy(ui_buttons+n,label.data,label.size);ui_buttons[n+label.size]='\n';ui_buttons[n+label.size+1]=0;
+ return button_(u,label,w,h,enabled);
+}
+static int begin_child_auto_fit_(void *u,CabbirdStringViewV1 id,float width,float height){(void)u;(void)id;(void)width;(void)height;assert(in_render);++begun_ui_children;return !hidden_ui_child;}
+static void end_child_(void *u){(void)u;assert(in_render);++ended_ui_children;}
+static int begin_tab_bar_(void *u,CabbirdStringViewV1 id,uint32_t flags){(void)u;(void)id;(void)flags;assert(in_render);++begun_ui_bars;return 1;}
+static int begin_tab_item_(void *u,CabbirdStringViewV1 label,int *open,uint32_t flags,int enabled){
+ (void)u;(void)open;(void)flags;assert(in_render&&enabled);
+ const char *labels[]={"Overview","Route","Settings","Diagnostics"};
+ for(int i=0;i<4;++i)if(eq(label,labels[i])){if(i==selected_ui_tab){++begun_ui_tabs;return 1;}return 0;}
+ abort();
+}
+static void end_tab_item_(void *u){(void)u;assert(in_render);++ended_ui_tabs;}
+static void end_tab_bar_(void *u){(void)u;assert(in_render);++ended_ui_bars;}
+static void tab_ui_scenarios(void){
+ init();selected_ui_tab=hidden_ui_child=0;begun_ui_tabs=ended_ui_tabs=begun_ui_bars=ended_ui_bars=begun_ui_children=ended_ui_children=0;
+ ui.begin_tab_bar=begin_tab_bar_;ui.end_tab_bar=end_tab_bar_;ui.begin_tab_item=begin_tab_item_;ui.end_tab_item=end_tab_item_;
+ ui.begin_child_auto_fit_y=begin_child_auto_fit_;ui.end_child=end_child_;ui.button_enabled=traced_button_;ui_buttons[0]=0;
+ void *ctx=open_();assert(strstr(rendered,"confirmed kills 0")&&!strstr(rendered,"Game ticks"));
+ for(int tab=0;tab<4;++tab){selected_ui_tab=tab;ui_buttons[0]=0;draw_(ctx);
+  assert(strstr(ui_buttons,"Stop\n")&&strstr(ui_buttons,"Continuous\n")&&strstr(ui_buttons,"Scan\n"));
+  if(tab==0)assert(strstr(rendered,"confirmed kills 0")&&!strstr(rendered,"Points ")&&!strstr(rendered,"Target markers"));
+  if(tab==1)assert(strstr(ui_buttons,"Add current position")&&strstr(rendered,"Points 0/32")&&!strstr(rendered,"Game ticks"));
+  if(tab==2)assert(strstr(rendered,"Target markers")&&strstr(ui_buttons,"Change hotkey")&&!strstr(ui_buttons,"Add current position"));
+  if(tab==3)assert(strstr(rendered,"Game ticks")&&strstr(ui_buttons,"Reset observations")&&!strstr(ui_buttons,"Add current position"));
+  assert(begun_ui_tabs==ended_ui_tabs&&begun_ui_bars==ended_ui_bars&&begun_ui_children==ended_ui_children);
+ }
+ assert(!kills&&!teleport_submissions&&!config_writes&&!rt_config_writes&&!daily_config_writes);
+ selected_ui_tab=2;press(ctx,"Change hotkey",1);selected_ui_tab=0;draw_(ctx);
+ input_snapshot.keys[VK_F9/8]|=(uint8_t)(1u<<(VK_F9%8));selected_ui_tab=2;draw_(ctx);
+ assert(hotkey_registrations==1&&hotkey_releases==0);memset(input_snapshot.keys,0,sizeof(input_snapshot.keys));
+ selected_ui_tab=3;press(ctx,"Continuous",1);plugin.on_update(ctx,0.016);assert(kills==2);
+ press(ctx,"Stop",1);plugin.on_update(ctx,0.016);draw_(ctx);assert(strstr(rendered,"Stopped - scanning only"));
+ hidden_ui_child=1;draw_(ctx);assert(begun_ui_children==ended_ui_children&&begun_ui_tabs==ended_ui_tabs&&begun_ui_bars==ended_ui_bars);
+ close_(ctx);ui.begin_tab_bar=NULL;ui.end_tab_bar=NULL;ui.begin_tab_item=NULL;ui.end_tab_item=NULL;
+ ui.begin_child_auto_fit_y=NULL;ui.end_child=NULL;ui.button_enabled=button_;
+ puts("PASS: four isolated tabs, global start/stop on every page, navigation without actions/config writes, rebind cancellation and balanced visible/hidden child scopes");
+}
 static void tracking_scenarios(void){
  void *ctx=NULL;
  /* Startup, including an already-closed panel, tracks without a sweep command. */
@@ -630,7 +679,7 @@ int wmain(int argc,wchar_t **argv){
  assert(argc==2);HMODULE dll=LoadLibraryW(argv[1]);assert(dll);
  CabbirdPluginEntryV1Fn entry=(CabbirdPluginEntryV1Fn)(void*)GetProcAddress(dll,"CabbirdPluginEntryV1");assert(entry);
  plugin.struct_size=sizeof(plugin);plugin.api_major=1;assert(entry(&plugin).code==0);
- assert(eq(plugin.id,"local.butterfly-sweep")&&eq(plugin.version,"0.5.5"));
+ assert(eq(plugin.id,"local.butterfly-sweep")&&eq(plugin.version,"0.5.7"));
  roundtrip_abi_scenarios();
  CabbirdPluginDescriptorV1 bad={0};bad.api_major=1;assert(entry(&bad).code==1);
  init();missing=1;void *ctx=(void*)1;assert(plugin.on_load(&host,&ctx).code==2&&ctx==NULL);
@@ -688,6 +737,6 @@ int wmain(int argc,wchar_t **argv){
    units[1].sync_dead=1;scan(ctx);press(ctx,"Continuous",1);plugin.on_update(ctx,0.016);assert(kills==5);
    data[2].flash=1;scan(ctx);assert(strstr(rendered,"Special target found"));assert(kills==5);
    close_(once_ctx);close_(ctx);
- tracking_scenarios();
+ tracking_scenarios();tab_ui_scenarios();
  assert(FreeLibrary(dll));puts("PASS: actual DLL load/ABI, missing services, idle restore, late special/stale blocking, exact species, sync evidence, no blind retry, scene change, all six species across combat grades, special precedence at non-normal grade, explicit non-world stop reason, late mutation, 10-second timeout, 400m defaults/config/UI/boundary, zero-target scan errors, later valid rows, empty source, demand renewal, camp misclassification, fixed whitelist, ignored legacy target, corpse/leaving rows skip, target retired before call, no unrelated calls/labels, live status and managed failure");return 0;
 }

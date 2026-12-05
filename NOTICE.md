@@ -1,6 +1,6 @@
 # 来源与许可
 
-ButterflySweep 0.5.5 通过 Cabbird 的公开 C ABI 实现。插件的许可证为 AGPL-3.0-only；完整许可证见根目录 LICENSE，插件元数据中的 license 字段使用同一标识。
+ButterflySweep 0.5.7 通过 Cabbird 的公开 C ABI 实现。插件的许可证为 AGPL-3.0-only；完整许可证见根目录 LICENSE，插件元数据中的 license 字段使用同一标识。
 
 `Cabbird-1.2.0/include/cabbird/sdk/` 包含 28 份 Cabbird v1.2.0 公开 SDK 头文件，保留其原始内容。来源：
 

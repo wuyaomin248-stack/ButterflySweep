@@ -39,7 +39,7 @@ def verify(package: Path, source: Path) -> dict:
     if len(re.findall(r'^\s*\{\d+,', (source / 'targets.h').read_text(encoding='utf-8'), re.M)) != 6:
         raise ValueError('Compiled whitelist must contain exactly six entries')
     manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
-    if manifest['id'] != 'local.butterfly-sweep' or manifest['entry'] != 'plugin.dll' or manifest['version'] != '0.5.5':
+    if manifest['id'] != 'local.butterfly-sweep' or manifest['entry'] != 'plugin.dll' or manifest['version'] != '0.5.7':
         raise ValueError('Wrong plugin identity or entry')
     expected = {
         'cabbird.core': 'memory-read', 'cabbird.ui': 'ui', 'cabbird.window': 'ui-window',
@@ -79,7 +79,7 @@ def verify(package: Path, source: Path) -> dict:
             raise ValueError(f'Locale placeholder mismatch: {key}')
         if not fallback and slots(messages[key]):
             raise ValueError(f'Missing formatted fallback: {key}')
-    for filename in ('plugin.c', 'roundtrip.h'):
+    for filename in ('plugin.c', 'roundtrip.h', 'daily_stats.h'):
         if re.search(r'[\u4e00-\u9fff]', (source / filename).read_text(encoding='utf-8')):
             raise ValueError(f'Unexpected hard-coded Chinese in {filename}')
     if re.search(r'[\u4e00-\u9fff]', code):
