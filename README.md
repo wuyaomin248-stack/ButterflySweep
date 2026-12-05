@@ -2,6 +2,8 @@
 
 **适用游戏：《蓝色星原》（Azur Promilia），当前版本 0.5.5。** 这是装进 **Cabbird 1.2.0** 使用的插件，可以清理普通蝶、显示目标并按路线巡回。适用于 Windows x64；需要已兼容当前游戏版本的 Cabbird。
 
+> **客户端测试范围：目前仅在 WeGame 客户端进行过测试；其他客户端尚未测试，需要使用者自行适配，不保证直接兼容。具体功能的验收情况见下方“验证范围”。**
+
 **第一次使用：点这里看[零基础使用教程](docs/QUICKSTART.zh-CN.md)，从下载、放文件到点按钮，一步一步照做。**
 
 [直接下载安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.5.5/ButterflySweep-0.5.5-with-route.zip) · [版本发布页](https://github.com/wuyaomin248-stack/ButterflySweep/releases/latest) · [详细功能说明](ButterflySweep/README.md) · [许可证](LICENSE)
