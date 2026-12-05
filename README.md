@@ -1,8 +1,19 @@
 # 蓝色星原捉蝶 Mod · ButterflySweep
 
-**适用游戏：《蓝色星原》（Azur Promilia）。** 基于 **Cabbird 1.2.0 公开 C ABI** 的普通蝶清场、目标追踪与多点巡回插件，当前版本 **0.5.5**。适用于 Windows x64；宿主需要兼容正在运行的游戏客户端。
+**适用游戏：《蓝色星原》（Azur Promilia），当前版本 0.5.5。** 这是装进 **Cabbird 1.2.0** 使用的插件，可以清理普通蝶、显示目标并按路线巡回。适用于 Windows x64；需要已兼容当前游戏版本的 Cabbird。
 
-[下载安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/latest) · [完整使用说明](ButterflySweep/README.md) · [许可证](LICENSE)
+**第一次使用：点这里看[零基础使用教程](docs/QUICKSTART.zh-CN.md)，从下载、放文件到点按钮，一步一步照做。**
+
+[直接下载安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.5.5/ButterflySweep-0.5.5-with-route.zip) · [版本发布页](https://github.com/wuyaomin248-stack/ButterflySweep/releases/latest) · [详细功能说明](ButterflySweep/README.md) · [许可证](LICENSE)
+
+## 已经有 Cabbird？先照这 4 步做
+
+1. **下载并解压**上面的安装包。普通使用不需要下载 Source code，也不需要编译。
+2. **退出游戏**，把解压包内 `plugins` 里的 `ButterflySweep` 文件夹，复制到自己的 `Cabbird/plugins/` 里。装好后应能直接找到 `Cabbird/plugins/ButterflySweep/plugin.dll`。已有自己的路线就不要复制 `config`。
+3. **用 Cabbird 启动游戏**，进入大世界后按默认 **Insert**，在“插件 → 已安装”里启用并打开“普通蝶清场”。
+4. **有同地图路线时**，先点“开始持续清理”，再点“开始循环（两轮后等目标）”。要结束或手动移动，点“停止”或按默认 **F8**；改过键就按面板显示的快捷键。
+
+**两轮跑完后原地不动是正常等待。** 附近出现符合条件的新普通目标才继续；没有路线、找不到文件夹或不清楚怎么录点，按[零基础教程](docs/QUICKSTART.zh-CN.md)操作。
 
 ## 免责声明
 
