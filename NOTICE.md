@@ -1,6 +1,6 @@
 # 来源与许可
 
-ButterflySweep 0.6.1 官服版通过 Cabbird 的公开 C ABI 实现。插件的许可证为 AGPL-3.0-only；完整许可证见根目录 LICENSE，插件元数据中的 license 字段使用同一标识。
+ButterflySweep 通过 Cabbird 的公开 C ABI 实现，采用 [AGPL-3.0-only](LICENSE)。当前源码版本为 `0.6.2+local.mail.1`，正式安装包仍为0.6.1；“官服版”仅指国服官方客户端适配目标，不代表官方授权。
 
 `Cabbird-1.2.0/include/cabbird/sdk/` 包含 28 份 Cabbird v1.2.0 公开 SDK 头文件，保留其原始内容。来源：
 
@@ -12,4 +12,6 @@ ButterflySweep 0.6.1 官服版通过 Cabbird 的公开 C ABI 实现。插件的�
 
 `ButterflySweep/damage.lua` 依据 Kibo 的伤害元素执行流程改写，来源 https://github.com/CabbirdAP/Kibo/blob/095388b718a8bdafca5f0182dd1bbdde5a2e4f95/src/lua/aura.lua ，固定提交日期2026-12-03，许可证AGPL-3.0。仅保留逐目标伤害构造与执行，使用本插件原有的白名单、特殊保护和路线调度。
 
-Windows、Unity、IL2CPP、Azur Promilia 与 Cabbird 名称归各自权利人所有。
+游戏名称、商标、画面、图标及游戏数据等权利归各自权利人所有。Windows、Unity、IL2CPP、Azur Promilia 与 Cabbird 名称归各自权利人所有；对这些名称的引用仅用于说明兼容性与来源，不表示合作、授权或背书。本仓库不分发游戏客户端或第三方地图素材包。
+
+第三方代码的来源及许可按上述说明保留；第三方素材不因被引用而自动适用本项目代码许可证。权利反馈与使用风险见[素材来源与免责声明](README.md#素材来源与免责声明)。
