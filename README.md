@@ -4,6 +4,8 @@
 
 > **客户端测试范围：目前仅在 WeGame 客户端进行过测试；其他客户端尚未测试，需要使用者自行适配，不保证直接兼容。具体功能的验收情况见下方“验证范围”。**
 
+> **使用前必看：处于坐骑状态，或场上仍有自己召出的奇波时，捉蝶 Mod 会运行失败。使用前必须先下坐骑，并收回所有已召出的奇波，确认两种状态都已解除后，再开始清理或巡回。**
+
 **第一次使用：点这里看[零基础使用教程](docs/QUICKSTART.zh-CN.md)，从下载、放文件到点按钮，一步一步照做。**
 
 [直接下载安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.5.9/ButterflySweep-0.5.9-with-route.zip) · [版本发布页](https://github.com/wuyaomin248-stack/ButterflySweep/releases/latest) · [详细功能说明](ButterflySweep/README.md) · [15 点路线](routes/README.md) · [许可证](LICENSE)
