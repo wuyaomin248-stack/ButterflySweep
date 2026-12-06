@@ -1,19 +1,19 @@
-# 蓝色星原捉蝶 Mod · ButterflySweep
+# 蓝色星原捉蝶 Mod · 官服版
 
-《蓝色星原》（Azur Promilia）的普通蝶清场与巡回插件。**0.5.9 · Windows x64 · Cabbird 1.2.0**。
+《蓝色星原》（Azur Promilia）的普通蝶清场与巡回插件。**0.6.0 · 国服官方客户端 · Windows x64 · Cabbird 1.2.1**。
 
-仅在 **WeGame** 测试，其他客户端需自行适配。
+“官服版”指适配目标，插件为第三方非官方项目；其他客户端未验证，需自行适配。
 
-> **使用前：下坐骑，收回全部已召出的奇波，否则运行失败。**
+> **使用前必须下坐骑，收回所有已召出的随从奇波；两种状态都解除后再开始。**
 
-**[下载安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.5.9/ButterflySweep-0.5.9-with-route.zip)** · [使用教程](docs/QUICKSTART.zh-CN.md) · [路线下载](routes/README.md) · [发布记录](https://github.com/wuyaomin248-stack/ButterflySweep/releases)
+**[下载安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.6.0/ButterflySweep-0.6.0-cn-official-with-route.zip)** · [使用教程](docs/QUICKSTART.zh-CN.md) · [路线下载](routes/README.md) · [发布记录](https://github.com/wuyaomin248-stack/ButterflySweep/releases)
 
 ## 安装与使用
 
 1. **退出游戏**，解压安装包，将 `plugins/ButterflySweep` 放到实际使用的 `Cabbird/plugins/` 下。
 2. 已有自己的路线，**跳过 `config`**；需要附带路线，先备份原配置，再复制 `config`。
-3. 用 Cabbird 启动游戏，进入大世界，按 **Insert → 插件 → 已安装 → 普通蝶清场**，启用并打开面板。
-4. **原地清理**：点“扫描”→“开始持续清理”。
+3. Cabbird 选择**国服**并核对官方客户端路径。进入大世界，按 **Insert → 插件 → 已安装 → 普通蝶清场**，启用并打开面板。
+4. **下坐骑、收回所有随从奇波**，再点“扫描”→“开始持续清理”。
 5. **巡回清理**：先“开始持续清理”，再到“巡回”页点“开始循环（两轮后等目标）”。需有当前地图的路线。
 6. **停止或手动移动前**：点“停止”或按 **F8**。快捷键改过时，以面板显示为准。
 
@@ -29,17 +29,17 @@
 
 “捉蝶”指清场与巡回，特殊蝶需手动捕获。**隐藏界面用 Delete；关闭插件窗口会停止自动动作。** [更多说明](ButterflySweep/README.md)
 
-## 0.5.9 更新
+## 0.6.0 更新
 
-修复按钮过窄、失败提示重复、路线列表嵌套滚动及按钮高亮；公开 15 点路线，保留原配置与特殊个体保护。[查看差异](https://github.com/wuyaomin248-stack/ButterflySweep/compare/v0.5.7...v0.5.9)
+同步本地伤害路径修订，每个目标单次最多 8 段；修复已收回奇波的缓存被误判为仍在场。保留特殊目标保护、原路线与同步死亡计数，统一标注官服版及使用前提。[查看差异](https://github.com/wuyaomin248-stack/ButterflySweep/compare/v0.5.9...v0.6.0)
 
 ## 验证范围
 
-已通过离线回归与发布包校验，已有 WeGame 加载记录。野外清场、特殊目标、完整路线、界面及收益仍需分别实测；模型消失、计数或 UID 变化不代表服务端刷新或闪光重抽。
+18 组离线门禁通过，含 27 个生产 Lua 场景与 8 个真实 DLL 桥接场景。**当前官服版本的实机加载、野外清场、特殊目标和完整路线仍待分别验证**；历史 WeGame 加载记录不代表官服实测。模型消失、计数或 UID 变化不代表服务端刷新或闪光重抽。
 
 ## 源码与校验
 
-[构建说明](ButterflySweep/README.md#构建与验证) · [SHA256SUMS.txt](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.5.9/SHA256SUMS.txt)
+[构建说明](ButterflySweep/README.md#构建与验证) · [SHA256SUMS.txt](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.6.0/SHA256SUMS.txt)
 
 安装包附对应源码、许可证和校验文件。采用 [AGPL-3.0-only](LICENSE)，公开 SDK 来自 [Cabbird v1.2.0](https://github.com/CabbirdAP/Cabbird/tree/v1.2.0)，见 [NOTICE](NOTICE.md)。
 

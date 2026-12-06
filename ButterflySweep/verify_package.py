@@ -39,7 +39,7 @@ def verify(package: Path, source: Path) -> dict:
     if len(re.findall(r'^\s*\{\d+,', (source / 'targets.h').read_text(encoding='utf-8'), re.M)) != 6:
         raise ValueError('Compiled whitelist must contain exactly six entries')
     manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
-    if manifest['id'] != 'local.butterfly-sweep' or manifest['entry'] != 'plugin.dll' or manifest['version'] != '0.5.9':
+    if manifest['id'] != 'local.butterfly-sweep' or manifest['entry'] != 'plugin.dll' or manifest['version'] != '0.6.0':
         raise ValueError('Wrong plugin identity or entry')
     expected = {
         'cabbird.core': 'memory-read', 'cabbird.ui': 'ui', 'cabbird.window': 'ui-window',

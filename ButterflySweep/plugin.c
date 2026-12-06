@@ -78,7 +78,7 @@ enum { CMD_NONE, CMD_SCAN, CMD_ONCE, CMD_CONTINUOUS, CMD_STOP, CMD_RESET, CMD_TO
 enum { F_CONFIG, F_ID, F_INDEX, F_VERSION, F_UNIT, F_SPECIAL, F_PARAM, F_COLORFUL,
        F_ACTIVE, F_DELETE, F_WORLD, F_UNIT_UID, F_SERVER_UID, F_HANDLE_ENTITY, F_ENTITY_DATA,
        F_RT_SERVICE, F_RT_MAP, F_RT_LOCAL, F_RT_MAP_ID, F_COUNT };
-enum { M_GET, M_KILL, M_ALIVE, M_SYNC_DEAD, M_FLASH, M_DEAD, M_COUNT };
+enum { M_GET, M_ALIVE, M_SYNC_DEAD, M_FLASH, M_DEAD, M_COUNT };
 
 typedef struct Context {
     const CabbirdCoreServiceV1 *core;
@@ -144,6 +144,7 @@ typedef struct Context {
     char last_scan[512];
     Field *fields[F_COUNT];
     const Method *methods[M_COUNT];
+    const Method *lua_started, *lua_string, *lua_array_get;
     Class *monster_class, *unit_class, *base_class;
     Class *rt_scene_class, *rt_map_class, *rt_local_class;
     int bound, normal_special, rt_map_ready;
@@ -397,8 +398,8 @@ static int bind(Context *c,const CabbirdIl2CppApiV1 *a) {
     c->unit_class=find_class(a,UNIT_NS,"EnemyUnit");
     c->base_class=find_class(a,NS,"BaseData");
     Class *handle=find_class(a,NS,"EntityHandle"),*entity=find_class(a,NS,"Entity");
-    Class *manager=find_class(a,NS,"EntityManager"),*utility=find_class(a,NS,"EntityUtility");
-    if(!c->monster_class || !c->unit_class || !c->base_class || !handle || !entity || !manager || !utility)
+    Class *manager=find_class(a,NS,"EntityManager");
+    if(!c->monster_class || !c->unit_class || !c->base_class || !handle || !entity || !manager)
         return fail(c,"required game type not found");
     struct FieldSpec {int id;Class *owner;const char *name,*type;} specs[]={
       {F_CONFIG,c->base_class,"<configId>k__BackingField","System.Int32"},
@@ -422,9 +423,8 @@ static int bind(Context *c,const CabbirdIl2CppApiV1 *a) {
         if(!c->fields[specs[i].id])return 0;
     }
     c->monster_type=field(c,a,c->monster_class,"<monsterType>k__BackingField",NS ".EMonsterType");
-    const char *one[]={"System.Int32"},*two[]={NS ".EntityHandle","System.Int32"};
+    const char *one[]={"System.Int32"};
     c->methods[M_GET]=method(c,a,manager,"GetEntity",NS ".EntityHandle",1,one,1);
-    c->methods[M_KILL]=method(c,a,utility,"KillAliveEntity","System.Void",1,two,2);
     c->methods[M_DEAD]=method(c,a,manager,"IsEntityDead","System.Boolean",1,one,1);
     c->methods[M_ALIVE]=method(c,a,c->unit_class,"IsAlive","System.Boolean",0,NULL,0);
     c->methods[M_SYNC_DEAD]=method(c,a,c->unit_class,"IsDeadBySyncData","System.Boolean",0,NULL,0);
@@ -491,6 +491,8 @@ static int read_row(Context *c,const CabbirdIl2CppApiV1 *a,Object *data,SweepRow
     if(handle_out)*handle_out=handle;
     return 1;
 }
+
+#include "damage_bridge.h"
 
 static Seen *track(Context *c,const SweepRow *r) {
     for(size_t i=0;i<c->seen_count;++i)if(sweep_same_individual(&c->seen[i].row,r))return &c->seen[i];
@@ -1012,12 +1014,12 @@ static CabbirdStatusV1 CABBIRD_CALL game_work(void *raw,const CabbirdIl2CppApiV1
             break;
         }
         if(fresh.entity_id==attacker){halt(c,ST_CHANGED,"self target excluded");break;}
-        void *args[]={handle,&attacker};Object *ignored=NULL;
+        if(!damage_bind(c,a)){halt(c,ST_BINDING,c->error);break;}
         if(action_cancelled(c,w->stop_epoch)){halt(c,ST_CHANGED,"stop/settings changed");break;}
         /* Mark before submission: a fault or disappearing model never creates a blind retry. */
         s->requested=1;s->requested_at=now;++c->game.requested;
         s->daily_eligible=!fresh.local_dead && !fresh.sync_dead;
-        if(!invoke(c,a,M_KILL,NULL,args,&ignored)){halt(c,ST_ERROR,c->error);break;}
+        if(!submit_damage(c,a,&fresh,attacker,w->settings.radius)){halt(c,ST_ERROR,c->error);break;}
         ++issued;
         char b[256];_snprintf(b,sizeof(b)-1,"config=%d entity=%d serverUid=%llu unitUid=%llu",r->config_id,r->entity_id,(unsigned long long)r->server_uid,(unsigned long long)r->unit_uid);b[sizeof(b)-1]=0;
         log_detail(c,"native-request",b);
@@ -2040,7 +2042,7 @@ static CabbirdStatusV1 CABBIRD_CALL stop(void *raw,uint32_t deadline) {
 static void CABBIRD_CALL unload(void *raw) {if(raw)HeapFree(GetProcessHeap(),0,raw);}
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1 *d) {
     if(!d || d->struct_size<sizeof(*d) || d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return status(1,"invalid plugin descriptor");
-    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.5.9");
+    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.6.0");
     d->on_load=load;d->on_start=start;d->on_stop=stop;d->on_unload=unload;d->on_update=update;d->on_draw=draw;
     return status(0,NULL);
 }

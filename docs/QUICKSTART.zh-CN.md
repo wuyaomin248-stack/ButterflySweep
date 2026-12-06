@@ -1,13 +1,13 @@
-# 捉蝶 Mod 使用教程 · 0.5.9
+# 捉蝶 Mod 使用教程 · 0.6.0 官服版
 
-需要 **Windows x64 + Cabbird 1.2.0**。仅 WeGame 测过，其他端自行适配。
+面向**国服官方客户端**，使用 **Windows x64 + Cabbird 1.2.1**；官服实机效果仍待验证，其他端需自行适配。
 
-> **使用前：下坐骑，收回全部已召出的奇波，否则运行失败。**
+> **使用前必须下坐骑，收回所有已召出的随从奇波；两种状态都解除后再开始。**
 
 ## 1. 安装
 
 1. 先装好 [Cabbird](https://github.com/CabbirdAP/Cabbird/releases)，按[宿主教程](https://github.com/CabbirdAP/Cabbird/blob/v1.2.0/docs/user-guide/installation.md)完成配置。
-2. 下载并解压 [ButterflySweep-0.5.9-with-route.zip](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.5.9/ButterflySweep-0.5.9-with-route.zip)。Source code 是源码，普通使用选安装包。
+2. 下载并解压 [ButterflySweep-0.6.0-cn-official-with-route.zip](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.6.0/ButterflySweep-0.6.0-cn-official-with-route.zip)。Source code 是源码，普通使用选安装包。
 3. **退出游戏**，将包内 `plugins/ButterflySweep` 复制到实际使用的 Cabbird 资源目录的 `plugins/` 下。
 
 找到 **`Cabbird.Core.dll` 所在目录**，装好后应是：

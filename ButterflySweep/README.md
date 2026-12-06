@@ -1,8 +1,10 @@
-# 捉蝶 Mod 功能说明 · 0.5.9
+# 捉蝶 Mod 功能说明 · 0.6.0 官服版
 
-Cabbird 1.2.0 插件，ID：`local.butterfly-sweep`。仅在 WeGame 测试，其他端自行适配。
+本版用 Kibo 公开源码的伤害元素执行路径替换 `KillAliveEntity`，通过游戏 Lua 桥提交伤害，每个目标单次最多 8 段。保留六物种、特殊个体、骑乘 / 本地奇波检查、路线和同步死亡计数。奇波检查区分已收回的缓存与实际在场个体，状态未知时仍停止动作。加载或发出请求不等同于同步击杀，实际效果单独核验。
 
-> **使用前：下坐骑，收回全部已召出的奇波，否则运行失败。**
+面向国服官方客户端，使用 Cabbird 1.2.1，ID：`local.butterfly-sweep`；公开 SDK 仍为 1.2.0。官服实机效果待验证，其他端自行适配。
+
+> **使用前必须下坐骑，收回所有已召出的随从奇波；两种状态都解除后再开始。**
 
 ## 面板与操作
 
@@ -49,15 +51,15 @@ Cabbird 1.2.0 插件，ID：`local.butterfly-sweep`。仅在 WeGame 测试，其
 
 ## 构建与验证
 
-需要 Windows x64、Python 3.11+、MinGW-w64 GCC 和 `pefile`。在本文件所在目录执行：
+需要 Windows x64、Python 3.11+、MinGW-w64 GCC、`pefile` 和 `lupa`。在本文件所在目录执行：
 
 ```powershell
-python -m pip install pefile
+python -m pip install pefile lupa
 python build.py
 ```
 
 输出为 `out/ButterflySweep/`；SDK 使用相邻的 `../Cabbird-1.2.0/include`。构建包含离线回归、PE、本地化与公开服务检查，默认不安装或连接游戏；已有 `.temp/` 测试源码需保留。
 
-发布包已通过离线回归与校验，已有 WeGame 加载记录。野外清场、特殊目标、完整路线、界面及收益仍需实测；模型消失、计数或 UID 变化不证明服务端刷新或闪光重抽。
+本版构建包含 18 组离线门禁，含 27 个生产 Lua 场景、8 个真实 DLL 桥接场景及原有插件回归。官服实机加载、野外清场、特殊目标、完整路线、界面及收益仍待分别验收；模型消失、计数或 UID 变化不证明服务端刷新或闪光重抽。
 
 采用 AGPL-3.0-only，SDK 来源为 Cabbird v1.2.0。[安装教程、免责声明与许可](https://github.com/wuyaomin248-stack/ButterflySweep)

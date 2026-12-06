@@ -3,7 +3,7 @@
   "locale": "zh-CN",
   "messages": {
     "window.title": "普通蝶清场",
-    "plugin.description": "追踪固定六种浮蝶和夜蝠，支持最多32点顺序巡回，每点加载后完整停留，发现特殊个体停止自动动作",
+    "plugin.description": "官服版；使用前下坐骑并收回所有随从奇波；追踪六种普通蝶蝠，支持32点巡回，发现特殊个体停止自动动作",
     "settings.radius": "玩家半径（米）",
     "settings.interval": "扫描间隔（毫秒，250–10000）",
     "settings.batch": "每次扫描调用上限（1–16）",

@@ -29,6 +29,16 @@ typedef struct D {O o;int32_t config,id;uint32_t index;int32_t version;U *unit;i
 typedef struct E {O o;D *data;} E;
 typedef struct H {O o;E *entity;} H;
 typedef struct B {O o;unsigned char value;} B;
+typedef struct TextObject {O o;wchar_t chars[512];char source[20000];} TextObject;
+static K lua_k,array_k,string_k;
+static TextObject lua_input,lua_result;
+static O lua_response;
+static unsigned lua_calls,root_count;
+static int lua_unready,lua_malformed;
+static M lua_methods[]={
+ {"IsLuaStarted",{"System.Boolean"},{{NULL},{NULL}},0,0x10,20},
+ {"DoString",{"System.Object[]"},{{"System.String"},{NULL}},1,0x10,21}};
+static M array_methods[]={{"GetValue",{"System.Object"},{{"System.Int32"},{NULL}},1,0,22}};
 typedef struct MapObj {O o;O *map;int32_t map_id;} MapObj;
 static K base_k,monster_k,unit_k,handle_k,entity_k,manager_k,utility_k,special_k,type_k,bool_k,world_k,scene_k,map_k,local_k;
 #define FIELD(name,typ,owner,member) {name,{typ},offsetof(owner,member),sizeof(((owner*)0)->member),0,0}
@@ -64,7 +74,7 @@ static M unit_methods[]={
  {"IsAlive",{"System.Boolean"},{{NULL},{NULL}},0,0,3},
  {"IsDeadBySyncData",{"System.Boolean"},{{NULL},{NULL}},0,0,4}};
 static M monster_methods[]={{"get_IsFlash",{"System.Boolean"},{{NULL},{NULL}},0,0,5}};
-static K *classes[]={&base_k,&monster_k,&unit_k,&handle_k,&entity_k,&manager_k,&utility_k,&special_k,&type_k,&world_k,&scene_k,&map_k,&local_k};
+static K *classes[]={&lua_k,&array_k,&string_k,&base_k,&monster_k,&unit_k,&handle_k,&entity_k,&manager_k,&utility_k,&special_k,&type_k,&world_k,&scene_k,&map_k,&local_k};
 static MapObj world_obj,scene_obj,map_obj,local_obj;
 static D data[300],player_data;
 static D *controlled_player;
@@ -148,6 +158,15 @@ static const CabbirdIl2CppAssemblyV1 **assemblies(const CabbirdIl2CppDomainV1 *d
 static CabbirdIl2CppImageV1 *image(const CabbirdIl2CppAssemblyV1 *a){return (CabbirdIl2CppImageV1*)a;}
 static K *from_name(const CabbirdIl2CppImageV1 *i,const char *ns,const char *name){(void)i;if(!strcmp(ns,"Lens.Gameplay.Modules.Azur")&&!strcmp(name,"AzurWorld"))return &world_k;for(size_t n=0;n<N(classes);++n)if(!strcmp(classes[n]->ns,ns)&&!strcmp(classes[n]->name,name))return classes[n];return NULL;}
 static K *parent(K *k){return k->parent;}
+static const char *image_name_(const CabbirdIl2CppImageV1 *i){(void)i;return "Assembly-CSharp.dll";}
+static T *class_type_(K *k){static T t;t.name=k==&string_k?"System.String":k==&array_k?"System.Object[]":"System.Boolean";return &t;}
+static O *string_new_(const char *text){assert(strlen(text)<sizeof(lua_input.source));strcpy(lua_input.source,text);lua_input.o.klass=&string_k;return &lua_input.o;}
+static int32_t string_length_(O *o){return (int32_t)wcslen(((TextObject*)o)->chars);}
+static CabbirdIl2CppCharV1 *string_chars_(O *o){return (CabbirdIl2CppCharV1*)((TextObject*)o)->chars;}
+static uint32_t array_length_(O *o){assert(o==&lua_response);return lua_malformed?0:1;}
+static CabbirdIl2CppGCHandleV1 root_(O *o,bool pin){(void)pin;++root_count;return (void*)o;}
+static O *root_target_(CabbirdIl2CppGCHandleV1 h){return (O*)h;}
+static void free_root_(CabbirdIl2CppGCHandleV1 h){assert(h&&root_count);--root_count;}
 static F *get_field(K *k,const char *name){for(size_t i=0;i<k->nf;++i)if(!strcmp(k->fields[i].name,name))return &k->fields[i];return NULL;}
 static T *field_type(F *f){return &f->type;}
 static uint32_t field_flags(F *f){return f->flags;}
@@ -168,6 +187,16 @@ static O *boolean(int b){box.value=(unsigned char)(b!=0);return &box.o;}
 static int index_for(int id){for(unsigned i=0;i<row_count;++i)if(data[i].id==id)return (int)i;return -1;}
 static O *invoke_(const M *m,void *instance,void **args,O **exception){
  ++managed_invocations;*exception=NULL;
+ if(m->call==20)return boolean(!lua_unready);
+ if(m->call==21){
+  int id=0,config=0,version=0,actor=0;unsigned index=0;double radius=0;
+  TextObject *script=(TextObject*)args[0];assert(script==&lua_input);
+  assert(sscanf(script->source,"local targetId,configId,poolIndex,targetVersion,actorId,radius=%d,%d,%u,%d,%d,%lf",&id,&config,&index,&version,&actor,&radius)==6);
+  int i=index_for(id);assert(i>=0&&data[i].config==config&&data[i].index==index&&data[i].version==version&&radius>=1&&radius<=400);
+  ++lua_calls;void *kill_args[]={&handles[i],&actor};invoke_(&utility_methods[0],NULL,kill_args,exception);
+  lua_response.klass=&array_k;lua_result.o.klass=&string_k;wcscpy(lua_result.chars,L"ok|1");return &lua_response;
+ }
+ if(m->call==22){assert(instance==&lua_response&&*(int*)args[0]==0);return &lua_result.o;}
  if(m->call==1){int i=index_for(*(int*)args[0]);return i<0?NULL:&handles[i].o;}
  if(m->call==2){
   H *h=(H*)args[0];assert(h&&h->entity);assert(*(int*)args[1]==9001);
@@ -190,7 +219,9 @@ static O *invoke_(const M *m,void *instance,void **args,O **exception){
  abort();
 }
 static CabbirdIl2CppApiV1 api={
- .struct_size=sizeof(api),.api_version=1,.il2cpp_domain_get=domain,.il2cpp_domain_get_assemblies=assemblies,
+ .struct_size=sizeof(api),.api_version=1,.il2cpp_image_get_name=image_name_,.il2cpp_class_get_type=class_type_,
+ .il2cpp_string_new=string_new_,.il2cpp_string_length=string_length_,.il2cpp_string_chars=string_chars_,
+ .il2cpp_array_length=array_length_,.il2cpp_gchandle_new=root_,.il2cpp_gchandle_get_target=root_target_,.il2cpp_gchandle_free=free_root_,.il2cpp_domain_get=domain,.il2cpp_domain_get_assemblies=assemblies,
  .il2cpp_assembly_get_image=image,.il2cpp_class_from_name=from_name,.il2cpp_class_get_parent=parent,
  .il2cpp_class_get_field_from_name=get_field,.il2cpp_class_is_assignable_from=assignable,
  .il2cpp_field_get_type=field_type,.il2cpp_field_get_value=field_value,.il2cpp_method_get_param=param,
@@ -436,6 +467,10 @@ static CabbirdStatusV1 query(void *u,CabbirdStringViewV1 id,uint32_t ver,const v
 }
 static CabbirdHostApiV1 host={.struct_size=sizeof(host),.api_major=1,.api_minor=0,.query_service=query};
 static void init(void){
+ assert(!root_count);lua_calls=0;lua_unready=lua_malformed=0;
+ lua_k=(K){"Lens.Framework.Managers","LuaManager",NULL,NULL,0,lua_methods,N(lua_methods)};
+ array_k=(K){"System","Array",NULL,NULL,0,array_methods,N(array_methods)};
+ string_k=(K){"System","String",NULL,NULL,0,NULL,0};
  storage_writes=storage_fail_at=0;exported_json[0]=exported_csv[0]=0;memset(exported_paths,0,sizeof(exported_paths));
  assert(!motion_handle.id);motion_acquires=motion_releases=motion_refuse=0;during_motion_acquire=NULL;
  during_kill=NULL;during_window_state=NULL;memset(hotkey_slots,0,sizeof(hotkey_slots));hotkey_registrations=hotkey_releases=0;rejected_key=0;input_missing=0;
@@ -491,7 +526,7 @@ static void press(void *ctx,const char *label,int accepted){
 }
 static void scan(void *ctx){press(ctx,"Scan",1);plugin.on_update(ctx,0.016);draw_(ctx);}
 static void *open_(void){void *ctx=NULL;assert(plugin.on_load(&host,&ctx).code==0&&ctx);assert(plugin.on_start(ctx).code==0);scan(ctx);return ctx;}
-static void close_(void *ctx){assert(plugin.on_stop(ctx,1000).code==0);plugin.on_unload(ctx);assert(json_handles==json_releases);}
+static void close_(void *ctx){assert(plugin.on_stop(ctx,1000).code==0);plugin.on_unload(ctx);assert(json_handles==json_releases&&!root_count);}
 static int project_(void *u,const double world[3],float screen[2],double *depth){
  (void)u;assert(in_render);++project_count;memcpy(last_projected,world,sizeof(last_projected));*depth=10;
  if(project_mode==1 || world[2]<0){screen[0]=999999;screen[1]=-999999;return 0;}
@@ -679,7 +714,7 @@ int wmain(int argc,wchar_t **argv){
  assert(argc==2);HMODULE dll=LoadLibraryW(argv[1]);assert(dll);
  CabbirdPluginEntryV1Fn entry=(CabbirdPluginEntryV1Fn)(void*)GetProcAddress(dll,"CabbirdPluginEntryV1");assert(entry);
  plugin.struct_size=sizeof(plugin);plugin.api_major=1;assert(entry(&plugin).code==0);
- assert(eq(plugin.id,"local.butterfly-sweep")&&eq(plugin.version,"0.5.9"));
+ assert(eq(plugin.id,"local.butterfly-sweep")&&eq(plugin.version,"0.6.0"));
  roundtrip_abi_scenarios();
  CabbirdPluginDescriptorV1 bad={0};bad.api_major=1;assert(entry(&bad).code==1);
  init();missing=1;void *ctx=(void*)1;assert(plugin.on_load(&host,&ctx).code==2&&ctx==NULL);
