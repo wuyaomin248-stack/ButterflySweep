@@ -23,6 +23,8 @@
 #define RT_MAP_NS "Azur.Gameplay.World.Service.Map"
 #define COUNT_OF(x) (sizeof(x)/sizeof((x)[0]))
 #define OK(s) ((s).code == CABBIRD_STATUS_V1_OK)
+#include "mail_notice.h"
+#include "mail_script.h"
 
 typedef CabbirdIl2CppObjectV1 Object;
 typedef CabbirdIl2CppClassV1 Class;
@@ -99,6 +101,11 @@ typedef struct Context {
     const CabbirdSchedulerServiceV1 *scheduler;
     const CabbirdLocalizationServiceV1 *localization;
     CabbirdGenerationHandleV1 window, schema, rt_schema, daily_schema, save_task, subscription;
+    CabbirdGenerationHandleV1 mail_schema;
+    MailState mail;
+    MailSettings mail_draft, pending_mail;
+    MailProcess mail_process;
+    int mail_edit_pending, mail_draft_error, mail_test_pending;
     DailyStats daily;
     uint64_t daily_revision, daily_saved_revision;
     int daily_ready, daily_error; /* 1: invalid saved data, 2: write failed, 3: counter full. */
@@ -166,6 +173,8 @@ typedef struct Context {
     int baseline_started;
     char error[256];
 } Context;
+
+static void queue_special_mail(Context *c,const SweepRow *row);
 
 /* Stop may be posted after update consumed this frame's command. */
 static int action_cancelled(Context *c,LONG epoch) {
@@ -893,7 +902,9 @@ static CabbirdStatusV1 CABBIRD_CALL game_work(void *raw,const CabbirdIl2CppApiV1
         copy_string(r.name,sizeof(r.name),target->name,strlen(target->name));
         if(!r.name[0]){_snprintf(r.name,sizeof(r.name)-1,"#%d",r.config_id);r.name[sizeof(r.name)-1]=0;}
         if(r.retired)++retired_count;
-        if(r.alive && !r.retired && sweep_protection(&r,c->normal_special)){found_special=1;special_row=r;}
+        if(r.alive && !r.retired && sweep_protection(&r,c->normal_special)) {
+            found_special=1;special_row=r;
+        }
         if(r.valid && r.alive && !r.retired && !r.local_dead && !r.sync_dead && d2<=w->settings.radius*w->settings.radius) {
             if(c->rt_after_count<RT_UID_LIMIT)c->rt_after[c->rt_after_count++]=r.server_uid;
             else complete=0;
@@ -914,6 +925,8 @@ static CabbirdStatusV1 CABBIRD_CALL game_work(void *raw,const CabbirdIl2CppApiV1
     summary[sizeof(summary)-1]=0;
     if(strcmp(summary,c->last_scan)) {log_detail(c,"scan",summary);copy_string(c->last_scan,sizeof(c->last_scan),summary,strlen(summary));}
     if(found_special) {
+        for(size_t i=0;i<c->row_count;++i)queue_special_mail(c,&c->rows[i]);
+        queue_special_mail(c,&special_row);
         c->game.protected_count=1;memcpy(c->game.protected_position,special_row.position,sizeof(special_row.position));
         halt(c,ST_SPECIAL,"special target observed; automatic actions stopped");roundtrip_stop(c,RT_REASON_SPECIAL);return status(0,NULL);
     }
@@ -940,6 +953,7 @@ static CabbirdStatusV1 CABBIRD_CALL game_work(void *raw,const CabbirdIl2CppApiV1
         memcpy(c->game.protected_position,r->position,sizeof(r->position));
         char b[256];_snprintf(b,sizeof(b)-1,"special target config=%d entity=%d uid=%llu",r->config_id,r->entity_id,(unsigned long long)key_of(r));b[sizeof(b)-1]=0;
         if(c->mode)log_detail(c,"protected",b);
+        queue_special_mail(c,r);
         halt(c,ST_SPECIAL,b);return status(0,NULL);
     }
     if(plan.decision==SWEEP_UNSUPPORTED) {
@@ -1024,7 +1038,11 @@ static CabbirdStatusV1 CABBIRD_CALL game_work(void *raw,const CabbirdIl2CppApiV1
         SweepPlan one=sweep_plan(&c->catalog,&fresh,1,1,c->normal_special,w->settings.radius);
         if(one.decision==SWEEP_NO_TARGET)continue; /* Died or left since the scan: nothing to kill. */
         if(one.decision!=SWEEP_READY){
-            if(one.decision==SWEEP_SPECIAL){c->game.protected_count=1;memcpy(c->game.protected_position,r->position,sizeof(r->position));}
+            if(one.decision==SWEEP_SPECIAL) {
+                c->game.protected_count=1;memcpy(c->game.protected_position,r->position,sizeof(r->position));
+                memcpy(fresh.position,r->position,sizeof(fresh.position));
+                copy_string(fresh.name,sizeof(fresh.name),r->name,strlen(r->name));queue_special_mail(c,&fresh);
+            }
             if(one.decision==SWEEP_UNSUPPORTED){
                 char detail[192];_snprintf(detail,sizeof(detail)-1,"live target outside ordinary wild scope config=%d entity=%d world=%d monsterType=%d",
                     fresh.config_id,fresh.entity_id,fresh.world,fresh.monster_type);detail[sizeof(detail)-1]=0;
@@ -1250,6 +1268,121 @@ static int json_integer(Context *c,CabbirdGenerationHandleV1 doc,const char *key
     if(!json_number(c,doc,key,&value) || !isfinite(value) || value<min || value>max || floor(value)!=value)return 0;
     *out=(uint32_t)value;return 1;
 }
+static int mail_json_string(Context *c,CabbirdGenerationHandleV1 doc,const char *key,char *out,size_t cap) {
+    CabbirdGenerationHandleV1 child={0};size_t size=cap;
+    if(!c->json->string_value || !OK(c->json->object_find(c->json->user,doc,sv(key),&child)))return 0;
+    memset(out,0,cap);
+    int good=OK(c->json->string_value(c->json->user,child,out,&size)) && size && size<=cap &&
+        out[size-1]==0 && strlen(out)+1==size;
+    c->json->release(c->json->user,child);return good;
+}
+static int restore_mail(Context *c) {
+    char buf[4096],cipher[MAIL_CIPHER_CAP];size_t size=sizeof(buf);uint32_t version=0;
+    CabbirdStatusV1 result=c->config->read(c->config->user,sv(MAIL_CONFIG_ID),&version,
+        (CabbirdMutableByteSpanV1){(uint8_t*)buf,sizeof(buf)},&size);
+    if(result.code==CABBIRD_STATUS_V1_NOT_FOUND)return 1;
+    if(!OK(result) || version!=1 || size>sizeof(buf))return 0;
+    CabbirdGenerationHandleV1 doc={0};MailSettings s={0};
+    if(!OK(c->json->parse(c->json->user,(CabbirdStringViewV1){buf,size},&doc)))return 0;
+    int good=json_optional_toggle(c,doc,"enabled",&s.enabled) &&
+        mail_json_string(c,doc,"sender",s.sender,sizeof(s.sender)) &&
+        mail_json_string(c,doc,"recipient",s.recipient,sizeof(s.recipient)) &&
+        mail_json_string(c,doc,"authCipher",cipher,sizeof(cipher)) &&
+        mail_cipher(0,cipher,s.code,sizeof(s.code)) && mail_valid(&s,0);
+    c->json->release(c->json->user,doc);
+    if(good)c->mail.settings=s;
+    SecureZeroMemory(&s,sizeof(s));return good;
+}
+static int save_mail_now(Context *c) {
+    MailSettings s;uint64_t revision;
+    AcquireSRWLockShared(&c->lock);s=c->mail.settings;revision=c->mail.revision;ReleaseSRWLockShared(&c->lock);
+    char cipher[MAIL_CIPHER_CAP],buf[4096];int n=-1;
+    if(mail_valid(&s,0) && mail_cipher(1,s.code,cipher,sizeof(cipher)))
+        n=_snprintf(buf,sizeof(buf),"{\"enabled\":%s,\"sender\":\"%s\",\"recipient\":\"%s\",\"authCipher\":\"%s\"}",
+            s.enabled?"true":"false",s.sender,s.recipient,cipher);
+    int good=n>0 && (size_t)n<sizeof(buf) && OK(c->config->write_atomic(c->config->user,sv(MAIL_CONFIG_ID),1,
+        (CabbirdByteSpanV1){(const uint8_t*)buf,(size_t)n}));
+    AcquireSRWLockExclusive(&c->lock);
+    if(good){c->mail.saved_revision=revision;c->mail.restore_error=0;}
+    if(c->mail.revision==revision)c->mail.save_error=!good;
+    ReleaseSRWLockExclusive(&c->lock);
+    SecureZeroMemory(&s,sizeof(s));return good;
+}
+static void commit_mail_settings(Context *c,int wait) {
+    if(!c->mail_edit_pending)return;
+    if(wait)AcquireSRWLockExclusive(&c->lock);else if(!TryAcquireSRWLockExclusive(&c->lock))return;
+    c->mail.settings=c->pending_mail;++c->mail.revision;c->mail.save_error=0;
+    c->mail.count=0;c->mail.result=MAIL_IDLE;c->mail_edit_pending=0;
+    if(c->mail_test_pending) {
+        MailEvent event={.test=1};mail_enqueue(&c->mail,&event);c->mail_test_pending=0;
+    }
+    SecureZeroMemory(&c->pending_mail,sizeof(c->pending_mail));ReleaseSRWLockExclusive(&c->lock);
+}
+static void queue_special_mail(Context *c,const SweepRow *row) {
+    uint64_t now=GetTickCount64();uint32_t protection=sweep_protection(row,c->normal_special);
+    if(!protection || !row->valid || !row->world || !row->alive || !row->special_known || row->retired ||
+       row->local_dead || row->sync_dead || !c->scan_revision_ms || now-c->scan_revision_ms>TRACK_MAX_AGE_MS ||
+       c->scan_revision!=c->entities->generation(c->entities->user))return;
+    for(size_t i=0;i<3;++i)if(!isfinite(row->position[i]))return;
+    MailEvent event={0};event.key=(MailKey){row->server_uid,row->unit_uid,row->config_id,c->rt_current_map};
+    event.protection=protection;event.point=rt_active(&c->roundtrip)?c->roundtrip.index+1:0;
+    memcpy(event.position,row->position,sizeof(event.position));GetLocalTime(&event.time);
+    copy_string(event.name,sizeof(event.name),row->name,strlen(row->name));
+    AcquireSRWLockExclusive(&c->lock);mail_enqueue(&c->mail,&event);ReleaseSRWLockExclusive(&c->lock);
+}
+static void mail_result(Context *c,int result) {
+    AcquireSRWLockExclusive(&c->lock);c->mail.result=result;c->mail.active=result==MAIL_SENDING;
+    if(result==MAIL_SENT)++c->mail.sent;
+    else if(result==MAIL_LAUNCH_FAILED || result==MAIL_SEND_FAILED || result==MAIL_TIMEOUT)++c->mail.failed;
+    ReleaseSRWLockExclusive(&c->lock);
+    if(result!=MAIL_SENDING) {
+        char detail[80];_snprintf(detail,sizeof(detail),"result=%d; no automatic retry",result);log_detail(c,"mail",detail);
+    }
+}
+static void mail_work(Context *c) {
+    MailSettings s;MailEvent event;uint64_t revision;
+    AcquireSRWLockShared(&c->lock);s=c->mail.settings;revision=c->mail.revision;ReleaseSRWLockShared(&c->lock);
+    if(c->mail_process.handle) {
+        int result;
+        if(c->mail_process.revision!=revision){mail_abort(&c->mail_process);result=MAIL_CANCELLED;}
+        else result=mail_poll(&c->mail_process,GetTickCount64());
+        mail_result(c,result);if(c->mail_process.handle)goto done;
+    }
+    AcquireSRWLockExclusive(&c->lock);
+    if(!c->mail.count){ReleaseSRWLockExclusive(&c->lock);goto done;}
+    s=c->mail.settings;revision=c->mail.revision;
+    event=c->mail.queue[0];--c->mail.count;
+    memmove(c->mail.queue,c->mail.queue+1,c->mail.count*sizeof(c->mail.queue[0]));
+    ReleaseSRWLockExclusive(&c->lock);
+    if((!event.test && !s.enabled) || !mail_valid(&s,1)){mail_result(c,MAIL_INVALID);goto done;}
+    char subject[256],body[2048],kind[192]={0},payload[8192];
+    text(c,event.test?"mail.test-subject":"mail.subject",event.test?"Butterfly Sweep: test email":"Butterfly Sweep: special target found",NULL,0,subject,sizeof(subject));
+    if(event.test)text(c,"mail.test-body","This is a test email from Butterfly Sweep. QQ SMTP settings are working.",NULL,0,body,sizeof(body));
+    else {
+        static const char *keys[]={"mail.kind-flash","mail.kind-variant","mail.kind-colorful"};
+        static const char *fallbacks[]={"Flash","Variant / special","Colorful"};
+        const uint32_t flags[]={SWEEP_PROTECT_FLASH,SWEEP_PROTECT_TYPE|SWEEP_PROTECT_PARAM,SWEEP_PROTECT_COLORFUL};
+        for(size_t i=0;i<3;++i)if(event.protection&flags[i]) {
+            char word[48];text(c,keys[i],fallbacks[i],NULL,0,word,sizeof(word));
+            if(kind[0])strcat(kind," / ");
+            strcat(kind,word);
+        }
+        char map[24],position[160],time[48],uid[48],point[24];
+        _snprintf(map,sizeof(map),"%d",event.key.map);
+        _snprintf(position,sizeof(position),"%.9g, %.9g, %.9g",event.position[0],event.position[1],event.position[2]);
+        _snprintf(time,sizeof(time),"%04u-%02u-%02u %02u:%02u:%02u",event.time.wYear,event.time.wMonth,event.time.wDay,event.time.wHour,event.time.wMinute,event.time.wSecond);
+        _snprintf(uid,sizeof(uid),"%llu",(unsigned long long)(event.key.server_uid?event.key.server_uid:event.key.unit_uid));
+        _snprintf(point,sizeof(point),"%u",event.point);
+        CabbirdStringViewV1 args[]={sv(event.name),sv(kind),sv(map),sv(position),sv(time),sv(uid),sv(point)};
+        text(c,"mail.body","Target: {0}\nType: {1}\nMap: {2}\nXYZ: {3}\nTime: {4}\nUID: {5}\nRoute point (0 = not touring): {6}\nAutomatic actions stopped. Capture manually.",args,7,body,sizeof(body));
+    }
+    size_t size=mail_payload(&s,subject,body,payload,sizeof(payload));
+    int launched=size && mail_launch(&c->mail_process,butterfly_mail_script,payload,size,revision);
+    SecureZeroMemory(payload,sizeof(payload));mail_result(c,launched?MAIL_SENDING:MAIL_LAUNCH_FAILED);
+done:
+    SecureZeroMemory(&s,sizeof(s));
+}
+
 static int restore_daily(Context *c) {
     char buf[1024];size_t size=sizeof(buf);uint32_t version=0;
     c->daily_ready=1;c->daily.day=local_day();
@@ -1477,6 +1610,8 @@ static void CABBIRD_CALL save_task(void *raw,CabbirdGenerationHandleV1 unused) {
     if(c->rt_settings_revision!=c->rt_saved_revision)save_roundtrip_now(c);
     save_daily_now(c);
     export_route_now(c);
+    if(c->mail.revision!=c->mail.saved_revision && !c->mail.save_error)save_mail_now(c);
+    mail_work(c);
     InterlockedExchange(&c->save_pending,0);
 }
 static void request(Context *c,int cmd) {
@@ -1533,7 +1668,8 @@ static void CABBIRD_CALL update(void *raw,double delta) {
     Settings s;RTSettings rs;int dirty;
     AcquireSRWLockShared(&c->lock);s=c->settings;rs=c->rt_settings;
     dirty=((c->saved_revision!=c->settings_revision || c->rt_saved_revision!=c->rt_settings_revision) && !c->save_error) ||
-        (c->daily_ready && c->daily_revision!=c->daily_saved_revision && c->daily_error!=2);
+        (c->daily_ready && c->daily_revision!=c->daily_saved_revision && c->daily_error!=2) ||
+        (c->mail.revision!=c->mail.saved_revision && !c->mail.save_error) || c->mail.count || c->mail.active;
     ReleaseSRWLockShared(&c->lock);
     if((dirty || InterlockedCompareExchange(&c->export_pending,0,0)) && InterlockedCompareExchange(&c->save_pending,1,0)==0) {
         if(!OK(c->scheduler->schedule(c->scheduler->user,100,save_task,c,&c->save_task)))InterlockedExchange(&c->save_pending,0);
@@ -1850,6 +1986,52 @@ static void draw_sweep_page(Context *c,const Model *m,const DailyStats *daily,in
         c->ui->end_table(c->ui->user);
     }
 }
+static void draw_mail_settings(Context *c) {
+    if(c->ui->separator)c->ui->separator(c->ui->user);
+    draw_text(c,"mail.heading","QQ email notification (optional)");
+    if(!c->ui->input_text){draw_text(c,"mail.no-input","Email settings require a host with text input support");return;}
+    char label[256];
+    text(c,"mail.enable","Enable special-target email",NULL,0,label,sizeof(label));
+    c->ui->checkbox(c->ui->user,sv(label),&c->mail_draft.enabled);
+    text(c,"mail.sender","Sender QQ email",NULL,0,label,sizeof(label));set_item_width(c,250);
+    c->ui->input_text(c->ui->user,sv(label),c->mail_draft.sender,sizeof(c->mail_draft.sender),0);
+    text(c,"mail.code","SMTP authorization code",NULL,0,label,sizeof(label));set_item_width(c,250);
+    c->ui->input_text(c->ui->user,sv(label),c->mail_draft.code,sizeof(c->mail_draft.code),CABBIRD_UI_TEXT_INPUT_V1_PASSWORD);
+    text(c,"mail.recipient","Recipient (empty = send to yourself)",NULL,0,label,sizeof(label));set_item_width(c,250);
+    c->ui->input_text(c->ui->user,sv(label),c->mail_draft.recipient,sizeof(c->mail_draft.recipient),0);
+    draw_text(c,"mail.help","Enable SMTP in QQ Mail settings and use its 16-character authorization code, not your login password; save to apply");
+    int save=button(c,"mail.save","Save email settings",1);
+    c->ui->same_line(c->ui->user,0,8);
+    int test=button(c,"mail.test","Send test email",!c->mail_edit_pending);
+    if(save || test) {
+        /* QQ commonly displays the authorization code in four groups. */
+        size_t used=0;
+        for(size_t i=0;c->mail_draft.code[i];++i)if(c->mail_draft.code[i]!=' ')
+            c->mail_draft.code[used++]=c->mail_draft.code[i];
+        c->mail_draft.code[used]=0;
+        c->mail_draft_error=!mail_valid(&c->mail_draft,test);
+        if(!c->mail_draft_error) {
+            c->pending_mail=c->mail_draft;c->mail_edit_pending=1;c->mail_test_pending=test;
+            commit_mail_settings(c,0);
+        }
+    }
+    if(c->mail_draft_error)draw_text(c,"mail.invalid","Check the complete QQ sender address, recipient and 16-character SMTP authorization code");
+    int result,save_error,restore_error,pending;unsigned sent,failed;
+    if(!TryAcquireSRWLockShared(&c->lock))return;
+    result=c->mail.result;save_error=c->mail.save_error;restore_error=c->mail.restore_error;
+    sent=c->mail.sent;failed=c->mail.failed;pending=c->mail.revision!=c->mail.saved_revision;
+    ReleaseSRWLockShared(&c->lock);
+    if(restore_error)draw_text(c,"mail.restore-error","Saved mail settings could not be decrypted or validated; notifications are off; re-enter and save");
+    if(save_error)draw_text(c,"mail.save-error","Mail settings were not saved; re-save to retry");
+    else if(pending || c->mail_edit_pending)draw_text(c,"mail.saving","Mail settings are waiting to be saved");
+    else draw_text(c,"mail.private","Authorization code is stored with Windows user encryption; recipient may be the sender");
+    static const char *keys[]={"mail.idle","mail.queued","mail.sending","mail.sent","mail.invalid","mail.launch-failed","mail.failed","mail.timeout","mail.full","mail.cancelled"};
+    static const char *words[]={"No email pending","Email queued","Sending email in background","SMTP server accepted the email; check your inbox and spam folder","Check the complete QQ sender address, recipient and 16-character SMTP authorization code","Mail process could not start","Email failed; check SMTP, authorization code and network, then use test email","Email timed out; no automatic retry","Email queue or session deduplication limit reached","Pending email cancelled after settings changed"};
+    if(result>=0 && (size_t)result<COUNT_OF(keys))draw_text(c,keys[result],words[result]);
+    char a[32],b[32],line[192];_snprintf(a,sizeof(a),"%u",sent);_snprintf(b,sizeof(b),"%u",failed);
+    CabbirdStringViewV1 args[]={sv(a),sv(b)};text(c,"mail.counts","This session: accepted {0} | failed {1}",args,2,line,sizeof(line));ui_text(c,line);
+}
+
 static void draw_settings_page(Context *c,Settings s) {
     char label[256];int edited=0;
     draw_text(c,"settings.display-heading","Target markers");
@@ -1870,6 +2052,7 @@ static void draw_settings_page(Context *c,Settings s) {
     draw_text(c,"settings.auto-save","Changes save automatically; changing clearing parameters or route times stops automatic actions");
     if(c->ui->separator)c->ui->separator(c->ui->user);
     draw_hotkey(c,&s);
+    draw_mail_settings(c);
 }
 static void draw_diagnostics_page(Context *c,const Model *m,uint64_t now,uint64_t finished,uint64_t ticks) {
     char a[48],b[48],d[48],e[48],f[48],g[48],line[512];
@@ -1915,7 +2098,7 @@ static int begin_tab_item(Context *c,const char *key,const char *fallback) {
 static void CABBIRD_CALL draw(void *raw,const CabbirdUiServiceV1 *unused) {
     (void)unused;Context *c=(Context*)raw;
     if(!InterlockedCompareExchange(&c->started,0,0))return;
-    commit_settings(c,0);commit_roundtrip_settings(c,0);
+    commit_settings(c,0);commit_roundtrip_settings(c,0);commit_mail_settings(c,0);
     int visible=0;if(!OK(c->windows->begin(c->windows->user,c->window,0,&visible)))return;
     if(!visible){InterlockedExchange(&c->capturing_hotkey,0);c->windows->end(c->windows->user,c->window);return;}
     Settings s;RTSettings rs;Model m;DailyStats daily;int save_error,daily_ready,daily_error;
@@ -2017,6 +2200,16 @@ static CabbirdStatusV1 CABBIRD_CALL load(const CabbirdHostApiV1 *h,void **out) {
         c->config->unregister_schema(c->config->user,c->rt_schema);
         c->config->unregister_schema(c->config->user,c->schema);HeapFree(GetProcessHeap(),0,c);return r;
     }
+    static const char mail_schema[]="{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"enabled\",\"sender\",\"recipient\",\"authCipher\"],\"properties\":{\"enabled\":{\"type\":\"boolean\",\"default\":false},\"sender\":{\"type\":\"string\",\"maxLength\":127},\"recipient\":{\"type\":\"string\",\"maxLength\":127},\"authCipher\":{\"type\":\"string\",\"maxLength\":2048}}}";
+    r=c->config->register_schema(c->config->user,sv(MAIL_CONFIG_ID),1,
+        (CabbirdByteSpanV1){(const uint8_t*)mail_schema,sizeof(mail_schema)-1},&c->mail_schema);
+    if(!OK(r)) {
+        c->config->unregister_schema(c->config->user,c->daily_schema);
+        c->config->unregister_schema(c->config->user,c->rt_schema);
+        c->config->unregister_schema(c->config->user,c->schema);HeapFree(GetProcessHeap(),0,c);return r;
+    }
+    if(!restore_mail(c)){c->mail.restore_error=1;log_detail(c,"mail","saved settings invalid or not decryptable; mail remains off");}
+    c->mail_draft=c->mail.settings;
     if(!restore_daily(c)) {
         c->daily_ready=0;c->daily_error=1;
         log_detail(c,"daily-restore","invalid saved statistics; original data preserved and daily counting paused");
@@ -2049,24 +2242,27 @@ static CabbirdStatusV1 CABBIRD_CALL stop(void *raw,uint32_t deadline) {
         CabbirdStatusV1 r=c->overlay->unsubscribe(c->overlay->user,c->subscription);
         if(OK(r) || r.code==CABBIRD_STATUS_V1_NOT_FOUND)c->subscription.id=0;else result=r;
     }
-    commit_settings(c,1);commit_roundtrip_settings(c,1);roundtrip_stop(c,RT_REASON_STOP);
+    commit_settings(c,1);commit_roundtrip_settings(c,1);commit_mail_settings(c,1);roundtrip_stop(c,RT_REASON_STOP);
     if(!release_route_hold(c))result=status(CABBIRD_STATUS_V1_FAILED,"route movement hold release failed");
     clear_tracking(c);
     if(InterlockedCompareExchange(&c->save_pending,0,0))c->scheduler->cancel(c->scheduler->user,c->save_task);
     InterlockedExchange(&c->export_pending,0);
+    mail_abort(&c->mail_process);c->mail.count=0;c->mail.active=0;
+    if(c->mail.revision!=c->mail.saved_revision && !save_mail_now(c))result=status(5,"mail settings flush failed");
     if(c->settings_revision!=c->saved_revision && !save_now(c))result=status(5,"settings flush failed");
     if(c->rt_settings_revision!=c->rt_saved_revision && !save_roundtrip_now(c))result=status(5,"roundtrip settings flush failed");
     if(!save_daily_now(c))result=status(5,"daily statistics flush failed");
     if(c->window.id){CabbirdStatusV1 r=c->windows->release_window(c->windows->user,c->window);if(!OK(r) && r.code!=CABBIRD_STATUS_V1_NOT_FOUND)result=r;else c->window.id=0;}
     if(c->schema.id){CabbirdStatusV1 r=c->config->unregister_schema(c->config->user,c->schema);if(!OK(r) && r.code!=CABBIRD_STATUS_V1_NOT_FOUND)result=r;else c->schema.id=0;}
     if(c->rt_schema.id){CabbirdStatusV1 r=c->config->unregister_schema(c->config->user,c->rt_schema);if(!OK(r) && r.code!=CABBIRD_STATUS_V1_NOT_FOUND)result=r;else c->rt_schema.id=0;}
+    if(c->mail_schema.id){CabbirdStatusV1 r=c->config->unregister_schema(c->config->user,c->mail_schema);if(!OK(r) && r.code!=CABBIRD_STATUS_V1_NOT_FOUND)result=r;else c->mail_schema.id=0;}
     if(c->daily_schema.id){CabbirdStatusV1 r=c->config->unregister_schema(c->config->user,c->daily_schema);if(!OK(r) && r.code!=CABBIRD_STATUS_V1_NOT_FOUND)result=r;else c->daily_schema.id=0;}
     return result;
 }
-static void CABBIRD_CALL unload(void *raw) {if(raw)HeapFree(GetProcessHeap(),0,raw);}
+static void CABBIRD_CALL unload(void *raw) {if(raw){SecureZeroMemory(raw,sizeof(Context));HeapFree(GetProcessHeap(),0,raw);}}
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1 *d) {
     if(!d || d->struct_size<sizeof(*d) || d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return status(1,"invalid plugin descriptor");
-    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.6.1");
+    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.6.2+local.mail.1");
     d->on_load=load;d->on_start=start;d->on_stop=stop;d->on_unload=unload;d->on_update=update;d->on_draw=draw;
     return status(0,NULL);
 }

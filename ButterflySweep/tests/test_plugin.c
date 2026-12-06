@@ -122,7 +122,10 @@ static CabbirdUnityPlayerWriteResultV1 teleport_result;
 static uint32_t teleport_submissions,teleport_next_sequence;static int teleport_refuse,keep_old_result,in_game;static int32_t map_id=77;
 static CabbirdUnityPlayerWriteRequestV1 submitted_requests[16];
 static unsigned rt_config_writes,registered_schemas,released_schemas;
-static unsigned schema_refs[6];
+static unsigned schema_refs[7];
+static const char *restore_mail_json,*text_edit,*text_value;
+static char saved_mail_json[4096];
+static unsigned mail_writes;static int mail_enabled,mail_password_masked;
 static const char *restore_daily_json;
 static char saved_daily_json[1024];
 static unsigned daily_config_writes;
@@ -271,8 +274,14 @@ static CabbirdStatusV1 end_(void *u,CabbirdGenerationHandleV1 h){(void)u;(void)h
 static void draw_text(void *u,CabbirdStringViewV1 s){(void)u;size_t n=strlen(rendered);if(n+s.size+2<sizeof(rendered)){memcpy(rendered+n,s.data,s.size);rendered[n+s.size]='\n';rendered[n+s.size+1]=0;}}
 static int button_(void *u,CabbirdStringViewV1 s,float w,float h,int enabled){(void)u;(void)w;(void)h;if(enabled&&click_label&&eq(s,click_label)){click_label=NULL;return 1;}return 0;}
 static int checkbox_(void *u,CabbirdStringViewV1 s,int *v){
- (void)u;if(eq(s,"Show targets"))last_show=*v;else if(eq(s,"Only special targets"))last_special=*v;else assert(0);
+ (void)u;if(eq(s,"Show targets"))last_show=*v;else if(eq(s,"Only special targets"))last_special=*v;else if(eq(s,"Enable special-target email"))mail_enabled=*v;else assert(0);
  if(toggle_label&&eq(s,toggle_label)){*v=!*v;toggle_label=NULL;return 1;}return 0;
+}
+static int text_input(void *u,CabbirdStringViewV1 label,char *value,size_t cap,uint32_t flags){
+ (void)u;assert(in_render);
+ if(eq(label,"SMTP authorization code"))mail_password_masked=!!(flags&CABBIRD_UI_TEXT_INPUT_V1_PASSWORD);
+ if(text_edit&&eq(label,text_edit)){assert(strlen(text_value)<cap);strcpy(value,text_value);text_edit=NULL;return 1;}
+ return 0;
 }
 static int uint_input(void *u,CabbirdStringViewV1 s,uint32_t *v,uint32_t step,uint32_t fast){
  (void)u;(void)step;(void)fast;
@@ -292,13 +301,14 @@ static CabbirdStatusV1 schema(void *u,CabbirdStringViewV1 id,uint32_t v,CabbirdB
  if(eq(id,"sweep-settings")){assert(strstr(doc,"\"radius\"")&&strstr(doc,"\"showTargets\"")&&strstr(doc,"\"specialOnly\""));h->id=2;}
  else if(eq(id,"route-settings")){assert(strstr(doc,"\"points\"")&&strstr(doc,"\"staySeconds\""));h->id=3;}
  else if(eq(id,"daily-stats")){assert(strstr(doc,"\"day\"")&&strstr(doc,"\"kills\"")&&strstr(doc,"\"310859\""));h->id=5;}
- else {assert(eq(id,"roundtrip-settings")&&strstr(doc,"\"object\""));h->id=4;}
+ else if(eq(id,"mail-settings")){assert(strstr(doc,"\"authCipher\""));h->id=6;}
+  else {assert(eq(id,"roundtrip-settings")&&strstr(doc,"\"object\""));h->id=4;}
  ++schema_refs[h->id];
  return S(0);
 }
 static CabbirdStatusV1 config_read(void *u,CabbirdStringViewV1 id,uint32_t *v,CabbirdMutableByteSpanV1 b,size_t *n){
  (void)u;assert(!in_render);++config_reads;char doc[1024];const char *source=NULL;
- assert(schema_refs[eq(id,"sweep-settings")?2:eq(id,"route-settings")?3:eq(id,"daily-stats")?5:4]);
+ assert(schema_refs[eq(id,"sweep-settings")?2:eq(id,"route-settings")?3:eq(id,"daily-stats")?5:eq(id,"mail-settings")?6:4]);
  if(eq(id,"sweep-settings")){
   if(config_missing)return S(3);
   int len=snprintf(doc,sizeof(doc),"{\"targetConfigId\":%u,\"intervalMs\":%u,\"batchLimit\":%u,\"radius\":%.2f",configured_target,configured_interval,configured_batch,configured_radius);
@@ -308,14 +318,16 @@ static CabbirdStatusV1 config_read(void *u,CabbirdStringViewV1 id,uint32_t *v,Ca
   assert((size_t)len+2<sizeof(doc));strcpy(doc+len,"}");source=restore_json?restore_json:doc;
  } else if(eq(id,"route-settings")){if(!restore_rt_json)return S(3);source=restore_rt_json;}
   else if(eq(id,"daily-stats")){if(!restore_daily_json)return S(3);source=restore_daily_json;}
-  else {assert(eq(id,"roundtrip-settings"));++legacy_reads;source=restore_legacy_json?restore_legacy_json:"{\"intervalSeconds\":60,\"dwellSeconds\":5,\"loadSeconds\":3,\"aMap\":0,\"aX\":0,\"aY\":0,\"aZ\":0,\"bMap\":0,\"bX\":0,\"bY\":0,\"bZ\":0}";}
+  else if(eq(id,"mail-settings")){if(!restore_mail_json)return S(3);source=restore_mail_json;}
+   else {assert(eq(id,"roundtrip-settings"));++legacy_reads;source=restore_legacy_json?restore_legacy_json:"{\"intervalSeconds\":60,\"dwellSeconds\":5,\"loadSeconds\":3,\"aMap\":0,\"aX\":0,\"aY\":0,\"aZ\":0,\"bMap\":0,\"bX\":0,\"bY\":0,\"bZ\":0}";}
  *n=strlen(source);*v=1;if(b.size<*n)return S(4);memcpy(b.data,source,*n);return S(0);
 }
 static CabbirdStatusV1 config_write(void *u,CabbirdStringViewV1 id,uint32_t v,CabbirdByteSpanV1 b){
  (void)u;assert(!in_render&&v==1);if(write_fail)return S(5);
  if(eq(id,"sweep-settings")){assert(b.size<sizeof(saved_json));++config_writes;memcpy(saved_json,b.data,b.size);saved_json[b.size]=0;}
  else if(eq(id,"daily-stats")){assert(b.size<sizeof(saved_daily_json));++daily_config_writes;memcpy(saved_daily_json,b.data,b.size);saved_daily_json[b.size]=0;}
- else {++rt_config_writes;assert(eq(id,"route-settings")&&b.size<sizeof(saved_rt_json));memcpy(saved_rt_json,b.data,b.size);saved_rt_json[b.size]=0;}
+ else if(eq(id,"mail-settings")){assert(b.size<sizeof(saved_mail_json));++mail_writes;memcpy(saved_mail_json,b.data,b.size);saved_mail_json[b.size]=0;}
+  else {++rt_config_writes;assert(eq(id,"route-settings")&&b.size<sizeof(saved_rt_json));memcpy(saved_rt_json,b.data,b.size);saved_rt_json[b.size]=0;}
  return S(0);
 }
 /* Small fixture DOM: handles own exact input spans; lookups stay inside that object/array. */
@@ -409,6 +421,13 @@ static CabbirdStatusV1 array_item(void *u,CabbirdGenerationHandleV1 root,size_t 
   if(n++==index){json_handle(at,end,h);return S(0);}at=json_space(end);if(parsed_json[at]!=',')break;
  }return S(3);
 }
+static CabbirdStatusV1 json_string(void *u,CabbirdGenerationHandleV1 h,char *out,size_t *size){
+ (void)u;JsonSpan span=json_span(h);size_t n=span.end-span.begin;
+ if(n<2||parsed_json[span.begin]!='"'||parsed_json[span.end-1]!='"')return S(1);
+ n-=2;if(memchr(parsed_json+span.begin+1,'\\',n))return S(1);
+ if(*size<n+1){*size=n+1;return S(4);}
+ memcpy(out,parsed_json+span.begin+1,n);out[n]=0;*size=n+1;return S(0);
+}
 static CabbirdStatusV1 schedule(void *u,uint32_t delay,CabbirdTaskCallbackV1 cb,void *arg,CabbirdGenerationHandleV1 *h){
  (void)u;assert(!in_render&&delay==100);pending_save=cb;pending_save_user=arg;h->id=3;return S(0);
 }
@@ -446,16 +465,16 @@ static CabbirdStatusV1 state_directory_(void *u,char *dst,size_t *size){
 static CabbirdStorageServiceV1 storage_s={.struct_size=sizeof(storage_s),.service_version=1,.write_atomic=storage_write_};
 static CabbirdPluginStateServiceV1 plugin_state_s={.struct_size=sizeof(plugin_state_s),.service_version=1,.directory=state_directory_};
 static CabbirdCoreServiceV1 core={.struct_size=sizeof(core),.service_version=1,.log=log_,.read_memory=read_};
-static CabbirdUiServiceV1 ui={.struct_size=sizeof(ui),.service_version=1,.text=draw_text,.checkbox=checkbox_,.button_enabled=button_,.input_uint32=uint_input,.slider_float=slider,.same_line=same_line,.begin_table=begin_table,.end_table=void_,.table_next_row=void_,.table_next_column=column,.frame_state=frame_state_};
+static CabbirdUiServiceV1 ui={.struct_size=sizeof(ui),.service_version=1,.text=draw_text,.checkbox=checkbox_,.button_enabled=button_,.input_uint32=uint_input,.slider_float=slider,.input_text=text_input,.same_line=same_line,.begin_table=begin_table,.end_table=void_,.table_next_row=void_,.table_next_column=column,.frame_state=frame_state_};
 static CabbirdWindowServiceV1 windows={.struct_size=sizeof(windows),.service_version=1,.register_window=reg_window,.release_window=release_window,.state=state_,.set_open=set_open_,.begin=begin_,.end=end_};
 static CabbirdUnityPlayerServiceV1 player_s={.struct_size=sizeof(player_s),.service_version=1,.snapshot=player};
 static CabbirdUnityPlayerTeleportServiceV1 teleport_s;
 
 static CabbirdUnityEntitiesServiceV1 entity_s={.struct_size=sizeof(entity_s),.service_version=1,.generation=generation,.entity_count=count_,.entity_at=at,.set_want_labels=want_labels};
 static CabbirdIl2CppServiceV1 runtime_s={.struct_size=sizeof(runtime_s),.service_version=1,.with_runtime=with_runtime};
-static CabbirdStatusV1 unregister_schema(void *u,CabbirdGenerationHandleV1 h){(void)u;assert(h.id>=2&&h.id<=5&&schema_refs[h.id]);--schema_refs[h.id];++released_schemas;return S(0);}
+static CabbirdStatusV1 unregister_schema(void *u,CabbirdGenerationHandleV1 h){(void)u;assert(h.id>=2&&h.id<=6&&schema_refs[h.id]);--schema_refs[h.id];++released_schemas;return S(0);}
 static CabbirdConfigServiceV1 config_s={.struct_size=sizeof(config_s),.service_version=1,.register_schema=schema,.unregister_schema=unregister_schema,.read=config_read,.write_atomic=config_write};
-static CabbirdJsonServiceV1 json_s={.struct_size=sizeof(json_s),.service_version=1,.parse=parse,.release=json_release,.object_find=find,.number_value=number,.boolean_value=boolean_value,.array_size=array_size,.array_item=array_item};
+static CabbirdJsonServiceV1 json_s={.struct_size=sizeof(json_s),.service_version=1,.parse=parse,.release=json_release,.object_find=find,.number_value=number,.boolean_value=boolean_value,.string_value=json_string,.array_size=array_size,.array_item=array_item};
 static CabbirdSchedulerServiceV1 scheduler_s={.struct_size=sizeof(scheduler_s),.service_version=1,.schedule=schedule,.cancel=cancel_save};
 static CabbirdLocalizationServiceV1 locale_s={.struct_size=sizeof(locale_s),.service_version=1,.translate=translate};
 static CabbirdStatusV1 query(void *u,CabbirdStringViewV1 id,uint32_t ver,const void **out){
@@ -467,6 +486,7 @@ static CabbirdStatusV1 query(void *u,CabbirdStringViewV1 id,uint32_t ver,const v
 }
 static CabbirdHostApiV1 host={.struct_size=sizeof(host),.api_major=1,.api_minor=0,.query_service=query};
 static void init(void){
+ restore_mail_json=text_edit=text_value=NULL;saved_mail_json[0]=0;mail_writes=0;mail_enabled=mail_password_masked=0;
  assert(!root_count);lua_calls=0;lua_unready=lua_malformed=0;
  lua_k=(K){"Lens.Framework.Managers","LuaManager",NULL,NULL,0,lua_methods,N(lua_methods)};
  array_k=(K){"System","Array",NULL,NULL,0,array_methods,N(array_methods)};
@@ -714,7 +734,7 @@ int wmain(int argc,wchar_t **argv){
  assert(argc==2);HMODULE dll=LoadLibraryW(argv[1]);assert(dll);
  CabbirdPluginEntryV1Fn entry=(CabbirdPluginEntryV1Fn)(void*)GetProcAddress(dll,"CabbirdPluginEntryV1");assert(entry);
  plugin.struct_size=sizeof(plugin);plugin.api_major=1;assert(entry(&plugin).code==0);
- assert(eq(plugin.id,"local.butterfly-sweep")&&eq(plugin.version,"0.6.1"));
+ assert(eq(plugin.id,"local.butterfly-sweep")&&eq(plugin.version,"0.6.2+local.mail.1"));
  roundtrip_abi_scenarios();
  CabbirdPluginDescriptorV1 bad={0};bad.api_major=1;assert(entry(&bad).code==1);
  init();missing=1;void *ctx=(void*)1;assert(plugin.on_load(&host,&ctx).code==2&&ctx==NULL);

@@ -34,7 +34,7 @@ static void roundtrip_abi_scenarios(void){
  input_edit="Stay at each point (s)";input_value=90;draw_(ctx);plugin.on_update(ctx,0.016);run_save();draw_(ctx);
  assert(strstr(saved_rt_json,"\"staySeconds\":90")&&point_count(saved_rt_json)==2&&config_writes==0&&legacy_writes==0);
  assert(strstr(saved_rt_json,"\"x\":20,\"y\":4,\"z\":5")&&last_batch==13&&last_interval==750&&last_radius==400&&last_show==1&&last_special==0);
- strcpy(saved,saved_rt_json);close_(ctx);assert(registered_schemas==4&&released_schemas==4&&legacy_reads==1&&!daily_config_writes);
+ strcpy(saved,saved_rt_json);close_(ctx);assert(registered_schemas==5&&released_schemas==5&&legacy_reads==1&&!daily_config_writes&&!mail_writes);
  init();restore_rt_json=saved;restore_legacy_json=old_route;ctx=open_();
  assert(last_rt_stay==90&&last_rt_load==3&&legacy_reads==0&&!teleport_submissions&&!kills);
  assert(strstr(rendered,"2 | map 77 | XYZ 20.0, 4.0, 5.0"));close_(ctx);assert(!rt_config_writes);

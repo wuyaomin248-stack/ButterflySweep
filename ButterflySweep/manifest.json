@@ -5,7 +5,7 @@
   "description": "Tracks six verified species and visits up to 32 same-map points; loops pause every two full rounds until a new local ordinary target appears",
   "author": "Local",
   "license": "AGPL-3.0-only",
-  "version": "0.6.1",
+  "version": "0.6.2+local.mail.1",
   "entry": "plugin.dll",
   "api": {
     "major": 1,

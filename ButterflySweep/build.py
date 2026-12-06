@@ -1,6 +1,7 @@
 """Build the public-C-ABI plugin with an existing MinGW toolchain; no game process access."""
 from __future__ import annotations
 import argparse
+import base64
 import hashlib
 import json
 import shutil
@@ -22,6 +23,11 @@ def main() -> None:
         raise SystemExit('gcc is required; use the installed MinGW toolchain')
     if not (args.sdk / 'cabbird/sdk/cabbird_sdk.h').is_file():
         raise SystemExit('Pass --sdk with the Cabbird 1.2.0 public include directory')
+    mail_script = (ROOT / 'mail_sender.ps1').read_text(encoding='utf-8')
+    encoded = base64.b64encode(mail_script.encode('utf-16-le')).decode('ascii')
+    if len(encoded) > 15000:
+        raise SystemExit('Embedded mail script exceeds the process command limit')
+    (ROOT / 'mail_script.h').write_text('/* Generated from mail_sender.ps1 by build.py. */\nstatic const wchar_t butterfly_mail_script[] = L\"' + encoded + '\";\n', encoding='utf-8', newline='\n')
     script = (ROOT / 'damage.lua').read_text(encoding='utf-8')
     (ROOT / 'damage_script.h').write_text('/* Generated from damage.lua by build.py. */\nstatic const char butterfly_damage_script[] =\n' +
         '\n'.join(json.dumps(line, ensure_ascii=True) for line in script.splitlines(keepends=True)) + ';\n', encoding='utf-8', newline='\n')
@@ -30,9 +36,9 @@ def main() -> None:
                '.temp/test_tracking_settings_queue.c', '.temp/test_route_arrival_clock.c', '.temp/test_route_player_wait.c',
                '.temp/test_route_motion.c', '.temp/test_route_scan_wait.c', '.temp/test_route_export.c', 'tests/test_route_target_wait.c',
                '.temp/test_daily_stats.c', '.temp/test_daily_clock.c', 'tests/test_start_command_gap.c',
-                '.temp/test_ui_repair.c', 'tests/test_damage_bridge.c', 'tests/test_route_recovery.c')]
+                '.temp/test_ui_repair.c', 'tests/test_damage_bridge.c', 'tests/test_route_recovery.c', 'tests/test_mail.c', 'tests/test_mail_plugin.c')]
     subprocess.run([sys.executable, str(ROOT / '.temp/test_damage_lua.py')], check=True)
-    inputs = {ROOT / name for name in ('build.py', 'verify_package.py', 'manifest.json', 'targets.json', 'README.md', 'damage.lua', '.temp/test_damage_lua.py', '.temp/verify_route_export.py')}
+    inputs = {ROOT / name for name in ('build.py', 'verify_package.py', 'manifest.json', 'targets.json', 'README.md', 'damage.lua', 'mail_sender.ps1', 'tests/test_mail_sender.ps1', '.temp/test_damage_lua.py', '.temp/verify_route_export.py')}
     inputs.update((ROOT / 'locales').glob('*.json'))
     for source in sources:
         dependencies = subprocess.run([compiler, '-std=c11', '-M', '-MT', 'input', '-I', args.sdk.as_posix(),
@@ -136,6 +142,16 @@ def main() -> None:
                     '-I', str(args.sdk), str(ROOT / 'tests/test_route_recovery.c'),
                     '-o', str(recovery_test), '-lkernel32'], check=True)
     subprocess.run([str(recovery_test), str(out / 'plugin.dll')], check=True)
+    mail_test = ROOT / 'out/test_mail.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                    str(ROOT / 'tests/test_mail.c'), '-o', str(mail_test), '-lkernel32', '-lmsvcrt'], check=True)
+    subprocess.run([str(mail_test)], check=True)
+    mail_plugin_test = ROOT / 'out/test_mail_plugin.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
+                    '-I', str(args.sdk), str(ROOT / 'tests/test_mail_plugin.c'),
+                    '-o', str(mail_plugin_test), '-lkernel32'], check=True)
+    subprocess.run([str(mail_plugin_test), str(out / 'plugin.dll')], check=True)
+    subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(ROOT / 'tests/test_mail_sender.ps1')], check=True)
     shutil.copy2(ROOT / 'manifest.json', out / 'manifest.json')
     shutil.copytree(ROOT / 'locales', out / 'locales', dirs_exist_ok=True)
     binary = out / 'plugin.dll'
@@ -149,7 +165,7 @@ def main() -> None:
     print(json.dumps({'package': str(out), 'dll_sha256': compiled_sha,
                       'dll_bytes': binary.stat().st_size, 'policy_tests': 'passed', 'route_state_tests': 'passed',
                       'public_abi_scenarios': 'passed', 'hotkey_abi_scenarios': 'passed',
-                      'stop_interleaving': 'passed', 'settings_contention': 'passed', 'arrival_clock': 'passed', 'transient_player_wait': 'passed', 'route_motion_hold': 'passed', 'transient_scan_wait': 'passed', 'route_export': 'passed', 'two_round_target_wait': 'passed', 'daily_stats': 'passed', 'daily_clock': 'passed', 'start_command_player_gap': 'passed', 'ui_repair': 'passed', 'lua_damage_scenarios': 'passed', 'lua_damage_bridge': 'passed', 'route_teleport_recovery': 'passed',
+                      'stop_interleaving': 'passed', 'settings_contention': 'passed', 'arrival_clock': 'passed', 'transient_player_wait': 'passed', 'route_motion_hold': 'passed', 'transient_scan_wait': 'passed', 'route_export': 'passed', 'two_round_target_wait': 'passed', 'daily_stats': 'passed', 'daily_clock': 'passed', 'start_command_player_gap': 'passed', 'ui_repair': 'passed', 'lua_damage_scenarios': 'passed', 'lua_damage_bridge': 'passed', 'route_teleport_recovery': 'passed', 'mail_transport_and_dpapi': 'passed', 'mail_public_abi': 'passed', 'mail_message_validation': 'passed',
                       'build_input_count': len(before), 'build_inputs_unchanged': True,
                       'source_sha256': {Path(name).relative_to(ROOT).as_posix(): digest for name, digest in before.items()
                                         if Path(name).is_relative_to(ROOT)}, 'package_checks': checks}, indent=2))

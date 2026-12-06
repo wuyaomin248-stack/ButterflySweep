@@ -39,7 +39,7 @@ def verify(package: Path, source: Path) -> dict:
     if len(re.findall(r'^\s*\{\d+,', (source / 'targets.h').read_text(encoding='utf-8'), re.M)) != 6:
         raise ValueError('Compiled whitelist must contain exactly six entries')
     manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
-    if manifest['id'] != 'local.butterfly-sweep' or manifest['entry'] != 'plugin.dll' or manifest['version'] != '0.6.1':
+    if manifest['id'] != 'local.butterfly-sweep' or manifest['entry'] != 'plugin.dll' or manifest['version'] != '0.6.2+local.mail.1':
         raise ValueError('Wrong plugin identity or entry')
     expected = {
         'cabbird.core': 'memory-read', 'cabbird.ui': 'ui', 'cabbird.window': 'ui-window',
@@ -57,7 +57,7 @@ def verify(package: Path, source: Path) -> dict:
     doc = json.loads((package / 'locales/zh-CN.json').read_text(encoding='utf-8'))
     messages = doc['messages']
     code = (source / 'plugin.c').read_text(encoding='utf-8')
-    used = set(re.findall(r'"((?:window|plugin|settings|action|state|stats|table|special|scan|target|activity|tracking|roundtrip|route|hotkey)\.[a-z_.-]+)"', code))
+    used = set(re.findall(r'"((?:window|plugin|settings|action|state|stats|table|special|scan|target|activity|tracking|roundtrip|route|hotkey|mail)\.[a-z_.-]+)"', code))
     used.discard("roundtrip.h")
     if not used.issubset(messages):
         raise ValueError(f'Missing locale keys: {sorted(used - set(messages))}')
