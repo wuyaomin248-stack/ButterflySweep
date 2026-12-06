@@ -1,13 +1,13 @@
-# 捉蝶 Mod 使用教程 · 0.6.0 官服版
+# 捉蝶 Mod 使用教程 · 0.6.1 官服版
 
-面向**国服官方客户端**，使用 **Windows x64 + Cabbird 1.2.1**；官服实机效果仍待验证，其他端需自行适配。
+面向**国服官方客户端**，使用 **Windows x64 + Cabbird 1.2.1**；本次巡回恢复已取得官服实机记录，其他端需自行适配。
 
 > **使用前必须下坐骑，收回所有已召出的随从奇波；两种状态都解除后再开始。**
 
 ## 1. 安装
 
 1. 先装好 [Cabbird](https://github.com/CabbirdAP/Cabbird/releases)，按[宿主教程](https://github.com/CabbirdAP/Cabbird/blob/v1.2.0/docs/user-guide/installation.md)完成配置。
-2. 下载并解压 [ButterflySweep-0.6.0-cn-official-with-route.zip](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.6.0/ButterflySweep-0.6.0-cn-official-with-route.zip)。Source code 是源码，普通使用选安装包。
+2. 下载并解压 [ButterflySweep-0.6.1-cn-official-with-route.zip](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.6.1/ButterflySweep-0.6.1-cn-official-with-route.zip)。Source code 是源码，普通使用选安装包。
 3. **退出游戏**，将包内 `plugins/ButterflySweep` 复制到实际使用的 Cabbird 资源目录的 `plugins/` 下。
 
 找到 **`Cabbird.Core.dll` 所在目录**，装好后应是：
@@ -70,6 +70,8 @@ Cabbird/
 | 角色巡回但不清理 | 先停止，再依次开启“持续清理”和“开始循环” |
 | 普通数量为 0 | 靠近已加载的浮蝶或夜蝠，再点“扫描” |
 | 地图不匹配 / 点数不足 | 换对应地图，或录制当前地图至少两个不同地点 |
+| 显示“传送重试” | 保持当前位置，插件间隔 1 秒最多重试 2 次；到达后继续原点位 |
+| 重试后仍停止 | 查看巡回原因与“诊断”，确认角色状态正常后重新开始；其他传送功能同时运行时先停止 |
 | 发现特殊目标 | 自动保护已触发，先查看并手动处理 |
 | 接口错误 | 查看“诊断”，核对 Cabbird 与游戏版本 |
 | F8 没反应 | 退出文字输入，检查面板热键设置 |

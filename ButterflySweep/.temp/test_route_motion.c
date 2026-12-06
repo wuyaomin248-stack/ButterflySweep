@@ -43,7 +43,14 @@ int wmain(int argc,wchar_t **argv){
   else if(problem==7)runtime_missing=1;
   else if(problem==8){route_arrive(ctx);player_position[0]=3;}
   else if(problem==9)teleport_result.result_code=CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_REVERTED;
-  if(problem<10){route_tick(ctx);assert(!motion_handle.id&&motion_releases==1);}
+  if(problem<10){
+    route_tick(ctx);
+    if(problem==6||problem==9){
+     assert(motion_handle.id&&!motion_releases&&strstr(rendered,"Retrying teleport"));
+     for(unsigned attempt=0;attempt<2;++attempt){route_delay(ctx);teleport_result.result_code=problem==6?3:2;route_tick(ctx);}
+    }
+    assert(!motion_handle.id&&motion_releases==1);
+   }
   close_(ctx);assert(!motion_handle.id&&motion_releases==1);
  }
  /* Acquire failure cannot submit; a Stop posted inside acquire cannot leak a hold or send a leg. */

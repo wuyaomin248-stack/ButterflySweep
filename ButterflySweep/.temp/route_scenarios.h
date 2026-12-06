@@ -126,7 +126,12 @@ static void roundtrip_abi_scenarios(void){
   else if(problem==2)++teleport_result.entity_id;else if(problem==3)++teleport_result.applied_position[0];
   else if(problem==4)teleport_result.request_sequence+=2;else if(problem==5)teleport_result.flags=1;else if(problem==6)teleport_result.struct_size=8;
   else {route_tick(ctx);if(problem==7)++teleport_result.request_sequence;else {teleport_result.result_code=1;player_position[0]=10;teleport_result.position_error=problem==8?NAN:2;}}
-  route_tick(ctx);assert(strstr(rendered,"Stopped by check")&&teleport_submissions==1&&!kills);close_(ctx);
+  route_tick(ctx);
+   if(problem<2) {
+    assert(strstr(rendered,"Retrying teleport")&&teleport_submissions==1&&motion_handle.id&&!kills);
+    for(unsigned attempt=0;attempt<2;++attempt){route_delay(ctx);teleport_result.result_code=problem==0?2:3;route_tick(ctx);}
+   }
+   assert(strstr(rendered,"Stopped by check")&&teleport_submissions==(problem<2?3u:1u)&&!kills);close_(ctx);
  }
  ctx=route_open();teleport_refuse=1;route_depart_first(ctx);route_tick(ctx);assert(teleport_submissions==1&&strstr(rendered,"Stopped by check"));close_(ctx);
  /* A matching OK without the live player nearby still waits, and a bounce stops after arrival. */

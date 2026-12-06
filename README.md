@@ -1,12 +1,12 @@
 # 蓝色星原捉蝶 Mod · 官服版
 
-《蓝色星原》（Azur Promilia）的普通蝶清场与巡回插件。**0.6.0 · 国服官方客户端 · Windows x64 · Cabbird 1.2.1**。
+《蓝色星原》（Azur Promilia）的普通蝶清场与巡回插件。**0.6.1 · 国服官方客户端 · Windows x64 · Cabbird 1.2.1**。
 
 “官服版”指适配目标，插件为第三方非官方项目；其他客户端未验证，需自行适配。
 
 > **使用前必须下坐骑，收回所有已召出的随从奇波；两种状态都解除后再开始。**
 
-**[下载安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.6.0/ButterflySweep-0.6.0-cn-official-with-route.zip)** · [使用教程](docs/QUICKSTART.zh-CN.md) · [路线下载](routes/README.md) · [发布记录](https://github.com/wuyaomin248-stack/ButterflySweep/releases)
+**[下载安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.6.1/ButterflySweep-0.6.1-cn-official-with-route.zip)** · [使用教程](docs/QUICKSTART.zh-CN.md) · [路线下载](routes/README.md) · [发布记录](https://github.com/wuyaomin248-stack/ButterflySweep/releases)
 
 ## 安装与使用
 
@@ -29,17 +29,22 @@
 
 “捉蝶”指清场与巡回，特殊蝶需手动捕获。**隐藏界面用 Delete；关闭插件窗口会停止自动动作。** [更多说明](ButterflySweep/README.md)
 
-## 0.6.0 更新
+## 0.6.1 更新
 
-同步本地伤害路径修订，每个目标单次最多 8 段；修复已收回奇波的缓存被误判为仍在场。保留特殊目标保护、原路线与同步死亡计数，统一标注官服版及使用前提。[查看差异](https://github.com/wuyaomin248-stack/ButterflySweep/compare/v0.5.9...v0.6.0)
+- 修复角色状态短暂缺失时，传送失败导致整条巡回直接中断。
+- 本次传送被拒绝或回弹时，**保留当前点、间隔 1 秒最多重试 2 次**，面板显示重试次数。
+- 到达后重新完整加载和停留；重试期间不清理、不跳点。
+- 保留手动停止、切图 / 切人、特殊目标及其他传送请求介入时的停止保护，原路线与设置继续沿用。
+
+[查看差异](https://github.com/wuyaomin248-stack/ButterflySweep/compare/v0.6.0...v0.6.1)
 
 ## 验证范围
 
-18 组离线门禁通过，含 27 个生产 Lua 场景与 8 个真实 DLL 桥接场景。**当前官服版本的实机加载、野外清场、特殊目标和完整路线仍待分别验证**；历史 WeGame 加载记录不代表官服实测。模型消失、计数或 UID 变化不代表服务端刷新或闪光重抽。
+19 组离线门禁通过，含 27 个生产 Lua 场景、8 个实际 DLL 桥接场景及新增巡回恢复回归。**同逻辑本地修订在官服实机第 9/15 点传送失败后自动恢复，并跑完 15 点两轮**；长期稳定性、特殊目标正例与实际收益仍需单独验证。模型消失、计数或 UID 变化不代表服务端刷新或闪光重抽。
 
 ## 源码与校验
 
-[构建说明](ButterflySweep/README.md#构建与验证) · [SHA256SUMS.txt](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.6.0/SHA256SUMS.txt)
+[构建说明](ButterflySweep/README.md#构建与验证) · [SHA256SUMS.txt](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.6.1/SHA256SUMS.txt)
 
 安装包附对应源码、许可证和校验文件。采用 [AGPL-3.0-only](LICENSE)，公开 SDK 来自 [Cabbird v1.2.0](https://github.com/CabbirdAP/Cabbird/tree/v1.2.0)，见 [NOTICE](NOTICE.md)。
 

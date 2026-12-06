@@ -667,12 +667,27 @@ static void roundtrip_record(Work *w,const CabbirdIl2CppApiV1 *a) {
         c->rt_comparison_ready=0;c->roundtrip=(RTState){0};
     }
 }
+static int roundtrip_retry(Context *c,uint64_t now) {
+    RTState *r=&c->roundtrip;
+    if((r->reason!=RT_REASON_REVERTED && r->reason!=RT_REASON_REFUSED) || r->retries>=RT_RETRY_LIMIT)return 0;
+    ++r->retries;r->phase=RT_TO_POINT;r->request_submitted=0;r->retry_at=now+RT_RETRY_DELAY_MS;r->deadline=r->retry_at;
+    c->mode=0;c->rt_comparison_ready=0;
+    char message[192];_snprintf(message,sizeof(message),"point=%u/%u retry=%u/%u reason=%d sequence=%u delayMs=%u",
+        r->index+1,r->settings.count,r->retries,RT_RETRY_LIMIT,r->reason,r->sequence,RT_RETRY_DELAY_MS);
+    log_detail(c,"route-retry",message);return 1;
+}
 static int roundtrip_submit(Work *w,const CabbirdIl2CppApiV1 *a,uint64_t now,const double target[3]) {
     Context *c=w->c;CabbirdUnityPlayerSnapshotV1 fresh={0};
     if(!roundtrip_identity(w,a,&fresh))return 0;
     CabbirdUnityPlayerWriteResultV1 previous={0};previous.struct_size=sizeof(previous);
     CabbirdStatusV1 result=c->teleport->state(c->teleport->user,&previous);
     if(!OK(result) && result.code!=CABBIRD_STATUS_V1_NOT_FOUND){roundtrip_stop(c,RT_REASON_TELEPORT);return 0;}
+    RTState *r=&c->roundtrip;
+    if(r->retry_at && (!OK(result) || previous.struct_size<sizeof(previous) || previous.flags ||
+       !r->have_sequence || !rt_owns_result(r,previous.request_sequence,previous.result_code,previous.entity_id,previous.applied_position) ||
+       (previous.result_code!=CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_REVERTED && previous.result_code!=CABBIRD_UNITY_PLAYER_WRITE_V1_RESULT_REFUSED))) {
+        roundtrip_result_log(c,"retry-interrupted",result,&previous);roundtrip_stop(c,RT_REASON_TELEPORT);return 0;
+    }
     CabbirdUnityPlayerWriteRequestV1 req={0};req.struct_size=sizeof(req);req.entity_id=fresh.entity_id;
     memcpy(req.position,target,sizeof(req.position));
     /* The Game callback serializes other plugin submitters; the epoch rejects a Render stop. */
@@ -688,7 +703,7 @@ static void roundtrip_capture(Context *c) {
     h->count=c->rt_after_count;h->complete=c->rt_after_complete;h->observed=1;
     memcpy(h->uids,c->rt_after,h->count*sizeof(h->uids[0]));
 }
-/* Runs only after this tick's complete phenotype scan. No sleep, I/O, or retry queue. */
+/* Runs only after this tick's complete phenotype scan. Cooldowns never block Game. */
 static int roundtrip_drive(Work *w,const CabbirdIl2CppApiV1 *a,uint64_t now,uint64_t revision,const SweepPlan *plan) {
     Context *c=w->c;RTState *r=&c->roundtrip;
     int starting=w->command==CMD_RT_ONCE || w->command==CMD_RT_LOOP;
@@ -716,6 +731,7 @@ static int roundtrip_drive(Work *w,const CabbirdIl2CppApiV1 *a,uint64_t now,uint
     }
     now=GetTickCount64();
     if(rt_moving(r) && !r->request_submitted) {
+        if(r->retry_at && now<r->retry_at)return 0;
         roundtrip_submit(w,a,now,r->settings.points[r->index].position);return 0;
     }
     if(starting)rt_arrived(r,now,revision);
@@ -733,7 +749,10 @@ static int roundtrip_drive(Work *w,const CabbirdIl2CppApiV1 *a,uint64_t now,uint
         if(!roundtrip_identity(w,a,&fresh))return 0;
         now=GetTickCount64();
         int arrived=rt_result(r,now,OK(queried),result.request_sequence,result.result_code,result.entity_id,result.applied_position,1,fresh.position);
-        if(arrived<0){c->mode=0;c->rt_resume_continuous=0;return 0;}
+        if(arrived<0) {
+            if(roundtrip_retry(c,now))return 0;
+            c->mode=0;c->rt_resume_continuous=0;return 0;
+        }
         if(arrived && (!rt_near(result.measured_position,r->target) || !isfinite(result.position_error) ||
                        result.position_error<0 || result.position_error>RT_POSITION_TOLERANCE)) {
             roundtrip_stop(c,RT_REASON_TELEPORT);return 0;
@@ -1684,6 +1703,11 @@ static void draw_route_status(Context *c,const RTSettings *s,const Model *m) {
     text(c,keys[index],words[index],NULL,0,phase,sizeof(phase));
     if(active && r->player_wait_since)text(c,"roundtrip.wait-player","Waiting for player snapshot",NULL,0,phase,sizeof(phase));
     else if(active && r->scan_wait_since)text(c,"roundtrip.wait-scan","Waiting for target snapshot",NULL,0,phase,sizeof(phase));
+    else if(active && r->retry_at) {
+        char attempt[24],limit[24];_snprintf(attempt,sizeof(attempt),"%u",r->retries);_snprintf(limit,sizeof(limit),"%u",RT_RETRY_LIMIT);
+        CabbirdStringViewV1 retry_args[]={sv(attempt),sv(limit)};
+        text(c,"route.retry","Retrying teleport {0}/{1}",retry_args,2,phase,sizeof(phase));
+    }
     uint64_t waiting=r->player_wait_since?r->player_wait_since:r->scan_wait_since;
     uint64_t now=active && waiting?waiting:GetTickCount64();
     uint64_t remaining=active && r->phase!=RT_WAIT_TARGET && r->deadline>now?(r->deadline-now+999)/1000:0;
@@ -2042,7 +2066,7 @@ static CabbirdStatusV1 CABBIRD_CALL stop(void *raw,uint32_t deadline) {
 static void CABBIRD_CALL unload(void *raw) {if(raw)HeapFree(GetProcessHeap(),0,raw);}
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1 *d) {
     if(!d || d->struct_size<sizeof(*d) || d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return status(1,"invalid plugin descriptor");
-    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.6.0");
+    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.6.1");
     d->on_load=load;d->on_start=start;d->on_stop=stop;d->on_unload=unload;d->on_update=update;d->on_draw=draw;
     return status(0,NULL);
 }

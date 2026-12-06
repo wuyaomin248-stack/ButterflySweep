@@ -5,6 +5,8 @@
 #include <math.h>
 
 #define RT_TIMEOUT_MS 10000u
+#define RT_RETRY_DELAY_MS 1000u
+#define RT_RETRY_LIMIT 2u
 #define RT_SCAN_AGE_MS 500u
 #define RT_UID_LIMIT 256u
 #define RT_POINT_LIMIT 32u
@@ -17,8 +19,8 @@ enum { RT_REASON_NONE, RT_REASON_STOP, RT_REASON_MAP, RT_REASON_PLAYER, RT_REASO
        RT_REASON_SCAN, RT_REASON_SPECIAL, RT_REASON_TELEPORT, RT_REASON_TIMEOUT, RT_REASON_CHANGED, RT_REASON_AWAY, RT_REASON_REVERTED, RT_REASON_REFUSED };
 typedef struct RTState {
     int phase, loop, reason, have_baseline, have_sequence, request_submitted;
-    uint32_t baseline_sequence, sequence, index;
-    uint64_t entity, generation, deadline, arrival_revision, cycles, player_wait_since, scan_wait_since;
+    uint32_t baseline_sequence, sequence, index, retries;
+    uint64_t entity, generation, deadline, arrival_revision, cycles, player_wait_since, scan_wait_since, retry_at;
     RTSettings settings;
     double target[3];
 } RTState;
@@ -51,33 +53,38 @@ static int rt_valid_points(const RTSettings *s,int32_t map) {
 static int rt_active(const RTState *r) { return (r->phase>=RT_TO_POINT && r->phase<=RT_STAY_POINT) || r->phase==RT_WAIT_TARGET; }
 static int rt_moving(const RTState *r) { return r->phase==RT_TO_POINT; }
 static int rt_due(const RTState *r,uint64_t now) { return now>=r->deadline; }
-static void rt_end(RTState *r,int reason) { r->phase=reason==RT_REASON_STOP?RT_IDLE:RT_FAILED;r->reason=reason; }
+static void rt_end(RTState *r,int reason) { r->phase=reason==RT_REASON_STOP?RT_IDLE:RT_FAILED;r->reason=reason;r->retry_at=0; }
 static void rt_begin(RTState *r,const RTSettings *s,int loop,uint64_t entity,uint64_t generation,uint64_t now,int at_first) {
     *r=(RTState){0};r->settings=*s;r->loop=loop;r->entity=entity;r->generation=generation;
     r->phase=at_first?RT_LOAD_POINT:RT_TO_POINT;r->deadline=now+(at_first?(uint64_t)s->load_s*1000:0);
 }
 static void rt_submitted(RTState *r,uint64_t now,int have,uint32_t sequence,const double target[3]) {
-    r->phase=RT_TO_POINT;r->request_submitted=1;r->have_baseline=have;r->baseline_sequence=sequence;r->have_sequence=0;r->deadline=now+RT_TIMEOUT_MS;
+    r->phase=RT_TO_POINT;r->request_submitted=1;r->have_baseline=have;r->baseline_sequence=sequence;r->have_sequence=0;r->retry_at=0;r->deadline=now+RT_TIMEOUT_MS;
     for(size_t i=0;i<3;++i)r->target[i]=target[i];
 }
+static int rt_owns_result(const RTState *r,uint32_t sequence,uint32_t code,uint64_t entity,const double echo[3]) {
+    if(r->have_sequence ? sequence!=r->sequence : (r->have_baseline && sequence!=r->baseline_sequence+1u))return 0;
+    /* ApplyWrite reports entity=0 when the authoritative Transform briefly disappears.
+     * Only a matching REFUSED may lack the entity; it can never prove arrival. */
+    if(entity!=r->entity && !(code==3 && entity==0 && (r->have_sequence || r->have_baseline)))return 0;
+    for(size_t i=0;i<3;++i)if(!isfinite(echo[i]) || echo[i]!=r->target[i])return 0;
+    return 1;
+}
 /* 1: a new matching OK result AND a fresh nearby player, 0: wait, -1: stop.
- * The result codes are the public ABI values: PENDING=0, OK=1; all others fail. */
+ * Only owned terminal REVERTED/REFUSED results are eligible for a bounded retry. */
 static int rt_result(RTState *r,uint64_t now,int have,uint32_t sequence,uint32_t code,uint64_t entity,
                      const double echo[3],int fresh_player,const double player[3]) {
     if(have && (!r->have_baseline || sequence!=r->baseline_sequence || r->have_sequence)) {
-        int ours=(!r->have_sequence || sequence==r->sequence) && entity==r->entity;
-        /* NOT_FOUND can follow scene invalidation; the host's sequence counter survives. */
-        if(!r->have_sequence && r->have_baseline && sequence!=r->baseline_sequence+1u)ours=0;
-        for(size_t i=0;i<3;++i)if(!isfinite(echo[i]) || echo[i]!=r->target[i])ours=0;
-        if(!ours || code>3){rt_end(r,RT_REASON_TELEPORT);return -1;}
-        if(code>1){rt_end(r,code==2?RT_REASON_REVERTED:RT_REASON_REFUSED);return -1;}
+        if(!rt_owns_result(r,sequence,code,entity,echo) || code>3){rt_end(r,RT_REASON_TELEPORT);return -1;}
         r->have_sequence=1;r->sequence=sequence;
+        if(code>1){rt_end(r,code==2?RT_REASON_REVERTED:RT_REASON_REFUSED);return -1;}
         if(code==1 && fresh_player && rt_near(player,r->target))return 1;
     }
     if(now>=r->deadline){rt_end(r,RT_REASON_TIMEOUT);return -1;}
     return 0;
 }
 static void rt_arrived(RTState *r,uint64_t now,uint64_t revision) {
+    r->retries=0;r->retry_at=0;r->reason=RT_REASON_NONE;
     r->arrival_revision=revision;r->phase=RT_LOAD_POINT;r->deadline=now+(uint64_t)r->settings.load_s*1000;
 }
 static int rt_fresh_scan(uint64_t now,uint64_t revision,uint64_t sampled_at,uint64_t after,int complete) {

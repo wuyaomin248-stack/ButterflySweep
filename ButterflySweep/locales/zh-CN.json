@@ -103,6 +103,7 @@
     "route.up": "上移 {0}",
     "route.down": "下移 {0}",
     "route.to-point": "前往点位",
+    "route.retry": "传送重试 {0}/{1}",
     "route.loading": "点位加载",
     "route.staying": "点位停留",
     "route.first": "此点首次观察",
