@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "id": "local.butterfly-sweep",
   "name": "Butterfly Sweep",
-  "description": "Tracks six verified species and visits up to 32 same-map points; loops pause every two full rounds until a new local ordinary target appears",
+  "description": "Search and select wild creature species, track protected individuals and clear selected ordinary targets along up to 32 route points",
   "author": "Local",
   "license": "AGPL-3.0-only",
-  "version": "0.6.2+local.mail.1",
+  "version": "0.7.1+local.lua-pet.1",
   "entry": "plugin.dll",
   "api": {
     "major": 1,

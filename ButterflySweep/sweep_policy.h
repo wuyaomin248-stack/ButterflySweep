@@ -98,7 +98,7 @@ static int sweep_same_individual(const SweepRow *a, const SweepRow *b) {
 
 static int sweep_same_lifetime(const SweepRow *a, const SweepRow *b) {
     return sweep_same_individual(a, b) && a->entity_id == b->entity_id &&
-           a->data_address == b->data_address && a->pool_index == b->pool_index &&
+           a->unit_uid == b->unit_uid && a->data_address == b->data_address && a->pool_index == b->pool_index &&
            a->version == b->version;
 }
 

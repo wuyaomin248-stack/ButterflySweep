@@ -35,6 +35,7 @@ static TextObject lua_input,lua_result;
 static O lua_response;
 static unsigned lua_calls,root_count;
 static int lua_unready,lua_malformed;
+static int32_t permitted_extra_config; /* Independent boundary fixture, set only by selection scenarios. */
 static M lua_methods[]={
  {"IsLuaStarted",{"System.Boolean"},{{NULL},{NULL}},0,0x10,20},
  {"DoString",{"System.Object[]"},{{"System.String"},{NULL}},1,0x10,21}};
@@ -203,7 +204,7 @@ static O *invoke_(const M *m,void *instance,void **args,O **exception){
  if(m->call==1){int i=index_for(*(int*)args[0]);return i<0?NULL:&handles[i].o;}
  if(m->call==2){
   H *h=(H*)args[0];assert(h&&h->entity);assert(*(int*)args[1]==9001);
-  assert(h->entity->data->config==310014||h->entity->data->config==310015||h->entity->data->config==310016||h->entity->data->config==310857||h->entity->data->config==310858||h->entity->data->config==310859);assert(h->entity->data->special==17);
+  assert(h->entity->data->config==310014||h->entity->data->config==310015||h->entity->data->config==310016||h->entity->data->config==310857||h->entity->data->config==310858||h->entity->data->config==310859||(permitted_extra_config && h->entity->data->config==permitted_extra_config));assert(h->entity->data->special==17);
   ++kills;
   if(during_kill){void (*callback)(void)=during_kill;during_kill=NULL;callback();}
   if(raise_exception){*exception=(O*)&player_data;return NULL;}
@@ -274,7 +275,7 @@ static CabbirdStatusV1 end_(void *u,CabbirdGenerationHandleV1 h){(void)u;(void)h
 static void draw_text(void *u,CabbirdStringViewV1 s){(void)u;size_t n=strlen(rendered);if(n+s.size+2<sizeof(rendered)){memcpy(rendered+n,s.data,s.size);rendered[n+s.size]='\n';rendered[n+s.size+1]=0;}}
 static int button_(void *u,CabbirdStringViewV1 s,float w,float h,int enabled){(void)u;(void)w;(void)h;if(enabled&&click_label&&eq(s,click_label)){click_label=NULL;return 1;}return 0;}
 static int checkbox_(void *u,CabbirdStringViewV1 s,int *v){
- (void)u;if(eq(s,"Show targets"))last_show=*v;else if(eq(s,"Only special targets"))last_special=*v;else if(eq(s,"Enable special-target email"))mail_enabled=*v;else assert(0);
+ (void)u;if(eq(s,"Show targets"))last_show=*v;else if(eq(s,"Only special targets"))last_special=*v;else if(eq(s,"Enable special-target email"))mail_enabled=*v;else assert(eq(s,"Show selected only") || (s.size<256 && strstr(s.data,"##pet-")));
  if(toggle_label&&eq(s,toggle_label)){*v=!*v;toggle_label=NULL;return 1;}return 0;
 }
 static int text_input(void *u,CabbirdStringViewV1 label,char *value,size_t cap,uint32_t flags){
@@ -487,7 +488,7 @@ static CabbirdStatusV1 query(void *u,CabbirdStringViewV1 id,uint32_t ver,const v
 static CabbirdHostApiV1 host={.struct_size=sizeof(host),.api_major=1,.api_minor=0,.query_service=query};
 static void init(void){
  restore_mail_json=text_edit=text_value=NULL;saved_mail_json[0]=0;mail_writes=0;mail_enabled=mail_password_masked=0;
- assert(!root_count);lua_calls=0;lua_unready=lua_malformed=0;
+ permitted_extra_config=0;assert(!root_count);lua_calls=0;lua_unready=lua_malformed=0;
  lua_k=(K){"Lens.Framework.Managers","LuaManager",NULL,NULL,0,lua_methods,N(lua_methods)};
  array_k=(K){"System","Array",NULL,NULL,0,array_methods,N(array_methods)};
  string_k=(K){"System","String",NULL,NULL,0,NULL,0};
@@ -734,7 +735,7 @@ int wmain(int argc,wchar_t **argv){
  assert(argc==2);HMODULE dll=LoadLibraryW(argv[1]);assert(dll);
  CabbirdPluginEntryV1Fn entry=(CabbirdPluginEntryV1Fn)(void*)GetProcAddress(dll,"CabbirdPluginEntryV1");assert(entry);
  plugin.struct_size=sizeof(plugin);plugin.api_major=1;assert(entry(&plugin).code==0);
- assert(eq(plugin.id,"local.butterfly-sweep")&&eq(plugin.version,"0.6.2+local.mail.1"));
+ assert(eq(plugin.id,"local.butterfly-sweep")&&eq(plugin.version,"0.7.1+local.lua-pet.1"));
  roundtrip_abi_scenarios();
  CabbirdPluginDescriptorV1 bad={0};bad.api_major=1;assert(entry(&bad).code==1);
  init();missing=1;void *ctx=(void*)1;assert(plugin.on_load(&host,&ctx).code==2&&ctx==NULL);

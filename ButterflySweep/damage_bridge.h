@@ -63,9 +63,11 @@ static int damage_eval(Context *c,const CabbirdIl2CppApiV1 *a,const char *script
     return n>0?1:fail(c,"Lua result string is empty or too long");
 }
 static int submit_damage(Context *c,const CabbirdIl2CppApiV1 *a,const SweepRow *r,int32_t attacker,double radius) {
+    const SweepTarget *target=sweep_target(&c->catalog,r->config_id);
+    if(!target)return fail(c,"target species is no longer selected");
     char script[sizeof(butterfly_damage_script)+256],response[512];
-    int n=snprintf(script,sizeof(script),"local targetId,configId,poolIndex,targetVersion,actorId,radius=%d,%d,%u,%d,%d,%.6f\n%s",
-        r->entity_id,r->config_id,r->pool_index,r->version,attacker,radius,butterfly_damage_script);
+    int n=snprintf(script,sizeof(script),"local targetId,configId,poolIndex,targetVersion,actorId,radius=%d,%d,%u,%d,%d,%.6f\nlocal expectedPetId=%d\n%s",
+        r->entity_id,r->config_id,r->pool_index,r->version,attacker,radius,target->pet_id,butterfly_damage_script);
     if(n<0 || (size_t)n>=sizeof(script))return fail(c,"damage script exceeded its bound");
     if(!damage_eval(c,a,script,response,sizeof(response)))return 0;
     log_detail(c,"damage-result",response);

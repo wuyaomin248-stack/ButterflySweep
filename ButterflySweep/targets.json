@@ -1,7 +1,7 @@
 {
   "clientGameAssemblySha256": "a625cf90abcad5a75afeeb940b976923d0bf50210e66ee568a82f613e0d48ad4",
-  "source": "Current game PID12752, TDPetTable + TDEnemyTable read-only runtime query",
-  "note": "speciesId is a broad category, not an evolution family; whitelist follows exact verified names and base-pet mapping",
+  "source": "TDPetTable + TDEnemyTable read-only mapping; default targets and selectable regular-world configurations",
+  "note": "Default six retained; availableTargets uses recorded 31xxxx enemy-to-base-pet mappings. Other table ranges are not admitted. Live Lua rechecks the base-pet mapping, ordinary phenotype and world scope before each submission. speciesId is not an evolution family.",
   "targets": [
     {
       "configId": 310014,
@@ -44,6 +44,1331 @@
       "name": "影蝠",
       "family": 2,
       "sourceLine": 49590
+    }
+  ],
+  "availableTargets": [
+    {
+      "configId": 310014,
+      "petId": 500043,
+      "name": "小浮蝶",
+      "family": 1,
+      "sourceLine": 49428
+    },
+    {
+      "configId": 310015,
+      "petId": 500044,
+      "name": "浮蝶",
+      "family": 1,
+      "sourceLine": 49429
+    },
+    {
+      "configId": 310016,
+      "petId": 500045,
+      "name": "幻蝶",
+      "family": 1,
+      "sourceLine": 49430
+    },
+    {
+      "configId": 310857,
+      "petId": 500573,
+      "name": "小夜蝠",
+      "family": 2,
+      "sourceLine": 49588
+    },
+    {
+      "configId": 310858,
+      "petId": 500574,
+      "name": "夜蝠",
+      "family": 2,
+      "sourceLine": 49589
+    },
+    {
+      "configId": 310859,
+      "petId": 500575,
+      "name": "影蝠",
+      "family": 2,
+      "sourceLine": 49590
+    },
+    {
+      "configId": 311006,
+      "petId": 500001,
+      "name": "迅狼",
+      "family": 0,
+      "sourceLine": 49605
+    },
+    {
+      "configId": 310921,
+      "petId": 500004,
+      "name": "汐灵偶",
+      "family": 0,
+      "sourceLine": 49599
+    },
+    {
+      "configId": 310030,
+      "petId": 500020,
+      "name": "小雪狼",
+      "family": 0,
+      "sourceLine": 49437
+    },
+    {
+      "configId": 310026,
+      "petId": 500023,
+      "name": "苗鸡",
+      "family": 0,
+      "sourceLine": 49435
+    },
+    {
+      "configId": 310025,
+      "petId": 500026,
+      "name": "碧羽灵龙",
+      "family": 0,
+      "sourceLine": 49434
+    },
+    {
+      "configId": 310036,
+      "petId": 500035,
+      "name": "叶冠驼",
+      "family": 0,
+      "sourceLine": 49443
+    },
+    {
+      "configId": 310011,
+      "petId": 500037,
+      "name": "焰羊羊",
+      "family": 0,
+      "sourceLine": 49425
+    },
+    {
+      "configId": 310012,
+      "petId": 500038,
+      "name": "尾火羊",
+      "family": 0,
+      "sourceLine": 49426
+    },
+    {
+      "configId": 310013,
+      "petId": 500039,
+      "name": "炎灼角羊",
+      "family": 0,
+      "sourceLine": 49427
+    },
+    {
+      "configId": 310005,
+      "petId": 500040,
+      "name": "铁球蜥",
+      "family": 0,
+      "sourceLine": 49421
+    },
+    {
+      "configId": 310006,
+      "petId": 500041,
+      "name": "三角蜥",
+      "family": 0,
+      "sourceLine": 49422
+    },
+    {
+      "configId": 310007,
+      "petId": 500042,
+      "name": "角斗蜥",
+      "family": 0,
+      "sourceLine": 49423
+    },
+    {
+      "configId": 311004,
+      "petId": 500042,
+      "name": "角斗蜥",
+      "family": 0,
+      "sourceLine": 49604
+    },
+    {
+      "configId": 310002,
+      "petId": 500046,
+      "name": "木灵苞",
+      "family": 0,
+      "sourceLine": 49418
+    },
+    {
+      "configId": 310003,
+      "petId": 500047,
+      "name": "木灵朵",
+      "family": 0,
+      "sourceLine": 49419
+    },
+    {
+      "configId": 310004,
+      "petId": 500048,
+      "name": "蔓音花",
+      "family": 0,
+      "sourceLine": 49420
+    },
+    {
+      "configId": 310022,
+      "petId": 500051,
+      "name": "岩甲蜥",
+      "family": 0,
+      "sourceLine": 49431
+    },
+    {
+      "configId": 310023,
+      "petId": 500052,
+      "name": "穿甲蜥",
+      "family": 0,
+      "sourceLine": 49432
+    },
+    {
+      "configId": 310024,
+      "petId": 500053,
+      "name": "钻山蜥",
+      "family": 0,
+      "sourceLine": 49433
+    },
+    {
+      "configId": 310043,
+      "petId": 500054,
+      "name": "鹰嘴兽",
+      "family": 0,
+      "sourceLine": 49446
+    },
+    {
+      "configId": 310044,
+      "petId": 500055,
+      "name": "小狮鹫",
+      "family": 0,
+      "sourceLine": 49447
+    },
+    {
+      "configId": 310045,
+      "petId": 500056,
+      "name": "风翼狮鹫",
+      "family": 0,
+      "sourceLine": 49448
+    },
+    {
+      "configId": 310027,
+      "petId": 500057,
+      "name": "猪古力",
+      "family": 0,
+      "sourceLine": 49436
+    },
+    {
+      "configId": 310008,
+      "petId": 500058,
+      "name": "焰翎龙",
+      "family": 0,
+      "sourceLine": 49424
+    },
+    {
+      "configId": 310031,
+      "petId": 500064,
+      "name": "柔风鹰",
+      "family": 0,
+      "sourceLine": 49438
+    },
+    {
+      "configId": 310032,
+      "petId": 500065,
+      "name": "风剪鹰",
+      "family": 0,
+      "sourceLine": 49439
+    },
+    {
+      "configId": 310033,
+      "petId": 500066,
+      "name": "兔耳鳐",
+      "family": 0,
+      "sourceLine": 49440
+    },
+    {
+      "configId": 310034,
+      "petId": 500067,
+      "name": "飞鳐",
+      "family": 0,
+      "sourceLine": 49441
+    },
+    {
+      "configId": 310035,
+      "petId": 500068,
+      "name": "星鳐",
+      "family": 0,
+      "sourceLine": 49442
+    },
+    {
+      "configId": 310037,
+      "petId": 500069,
+      "name": "导电螳",
+      "family": 0,
+      "sourceLine": 49444
+    },
+    {
+      "configId": 310038,
+      "petId": 500070,
+      "name": "电锯螳",
+      "family": 0,
+      "sourceLine": 49445
+    },
+    {
+      "configId": 310051,
+      "petId": 500079,
+      "name": "雪球",
+      "family": 0,
+      "sourceLine": 49450
+    },
+    {
+      "configId": 310052,
+      "petId": 500080,
+      "name": "绒耳",
+      "family": 0,
+      "sourceLine": 49451
+    },
+    {
+      "configId": 310053,
+      "petId": 500081,
+      "name": "碎冰兔",
+      "family": 0,
+      "sourceLine": 49452
+    },
+    {
+      "configId": 310054,
+      "petId": 500082,
+      "name": "雷冠牦",
+      "family": 0,
+      "sourceLine": 49453
+    },
+    {
+      "configId": 310055,
+      "petId": 500083,
+      "name": "滚地犰",
+      "family": 0,
+      "sourceLine": 49454
+    },
+    {
+      "configId": 310056,
+      "petId": 500084,
+      "name": "覆甲犰",
+      "family": 0,
+      "sourceLine": 49455
+    },
+    {
+      "configId": 310057,
+      "petId": 500085,
+      "name": "熔岩犰",
+      "family": 0,
+      "sourceLine": 49456
+    },
+    {
+      "configId": 310047,
+      "petId": 500091,
+      "name": "拱拱",
+      "family": 0,
+      "sourceLine": 49449
+    },
+    {
+      "configId": 310063,
+      "petId": 500092,
+      "name": "伶牙狼",
+      "family": 0,
+      "sourceLine": 49457
+    },
+    {
+      "configId": 310064,
+      "petId": 500093,
+      "name": "目绒兔",
+      "family": 0,
+      "sourceLine": 49458
+    },
+    {
+      "configId": 310066,
+      "petId": 500095,
+      "name": "雾粘蛙",
+      "family": 0,
+      "sourceLine": 49459
+    },
+    {
+      "configId": 310067,
+      "petId": 500096,
+      "name": "雾球蛙",
+      "family": 0,
+      "sourceLine": 49460
+    },
+    {
+      "configId": 310068,
+      "petId": 500097,
+      "name": "水岩灵",
+      "family": 0,
+      "sourceLine": 49461
+    },
+    {
+      "configId": 310069,
+      "petId": 500098,
+      "name": "水岩卫",
+      "family": 0,
+      "sourceLine": 49462
+    },
+    {
+      "configId": 310920,
+      "petId": 500098,
+      "name": "水岩卫",
+      "family": 0,
+      "sourceLine": 49598
+    },
+    {
+      "configId": 310081,
+      "petId": 500110,
+      "name": "宝蓝雏龙",
+      "family": 0,
+      "sourceLine": 49463
+    },
+    {
+      "configId": 310082,
+      "petId": 500111,
+      "name": "碧空幼龙",
+      "family": 0,
+      "sourceLine": 49464
+    },
+    {
+      "configId": 310085,
+      "petId": 500114,
+      "name": "冰灵仔",
+      "family": 0,
+      "sourceLine": 49465
+    },
+    {
+      "configId": 310086,
+      "petId": 500115,
+      "name": "冰灵偶",
+      "family": 0,
+      "sourceLine": 49466
+    },
+    {
+      "configId": 310087,
+      "petId": 500116,
+      "name": "霜灵偶",
+      "family": 0,
+      "sourceLine": 49467
+    },
+    {
+      "configId": 310088,
+      "petId": 500117,
+      "name": "小星喵",
+      "family": 0,
+      "sourceLine": 49468
+    },
+    {
+      "configId": 310089,
+      "petId": 500118,
+      "name": "落星猫",
+      "family": 0,
+      "sourceLine": 49469
+    },
+    {
+      "configId": 310091,
+      "petId": 500120,
+      "name": "哈加",
+      "family": 0,
+      "sourceLine": 49470
+    },
+    {
+      "configId": 310094,
+      "petId": 500123,
+      "name": "风灵苞",
+      "family": 0,
+      "sourceLine": 49471
+    },
+    {
+      "configId": 310095,
+      "petId": 500124,
+      "name": "风灵朵",
+      "family": 0,
+      "sourceLine": 49472
+    },
+    {
+      "configId": 310096,
+      "petId": 500125,
+      "name": "岚音花",
+      "family": 0,
+      "sourceLine": 49473
+    },
+    {
+      "configId": 310097,
+      "petId": 500126,
+      "name": "风灵仔",
+      "family": 0,
+      "sourceLine": 49474
+    },
+    {
+      "configId": 310098,
+      "petId": 500127,
+      "name": "风灵偶",
+      "family": 0,
+      "sourceLine": 49475
+    },
+    {
+      "configId": 310099,
+      "petId": 500128,
+      "name": "岚灵偶",
+      "family": 0,
+      "sourceLine": 49476
+    },
+    {
+      "configId": 310100,
+      "petId": 500129,
+      "name": "呼姆猴",
+      "family": 0,
+      "sourceLine": 49477
+    },
+    {
+      "configId": 310101,
+      "petId": 500130,
+      "name": "环尾猴",
+      "family": 0,
+      "sourceLine": 49478
+    },
+    {
+      "configId": 310102,
+      "petId": 500131,
+      "name": "环影猴",
+      "family": 0,
+      "sourceLine": 49479
+    },
+    {
+      "configId": 310103,
+      "petId": 500132,
+      "name": "嘟噜",
+      "family": 0,
+      "sourceLine": 49480
+    },
+    {
+      "configId": 310104,
+      "petId": 500133,
+      "name": "加多利",
+      "family": 0,
+      "sourceLine": 49481
+    },
+    {
+      "configId": 310105,
+      "petId": 500134,
+      "name": "加杜",
+      "family": 0,
+      "sourceLine": 49482
+    },
+    {
+      "configId": 311145,
+      "petId": 500134,
+      "name": "加杜",
+      "family": 0,
+      "sourceLine": 49606
+    },
+    {
+      "configId": 310106,
+      "petId": 500135,
+      "name": "普隆",
+      "family": 0,
+      "sourceLine": 49483
+    },
+    {
+      "configId": 310108,
+      "petId": 500137,
+      "name": "磐甲兽",
+      "family": 0,
+      "sourceLine": 49484
+    },
+    {
+      "configId": 310109,
+      "petId": 500138,
+      "name": "红宝虫",
+      "family": 0,
+      "sourceLine": 49485
+    },
+    {
+      "configId": 310110,
+      "petId": 500139,
+      "name": "赤晶甲",
+      "family": 0,
+      "sourceLine": 49486
+    },
+    {
+      "configId": 310111,
+      "petId": 500140,
+      "name": "炎晶甲",
+      "family": 0,
+      "sourceLine": 49487
+    },
+    {
+      "configId": 310118,
+      "petId": 500147,
+      "name": "木灵仔",
+      "family": 0,
+      "sourceLine": 49488
+    },
+    {
+      "configId": 310119,
+      "petId": 500148,
+      "name": "木灵偶",
+      "family": 0,
+      "sourceLine": 49489
+    },
+    {
+      "configId": 310120,
+      "petId": 500149,
+      "name": "蔓灵偶",
+      "family": 0,
+      "sourceLine": 49490
+    },
+    {
+      "configId": 310127,
+      "petId": 500156,
+      "name": "火花雀",
+      "family": 0,
+      "sourceLine": 49491
+    },
+    {
+      "configId": 310128,
+      "petId": 500157,
+      "name": "焰火雀",
+      "family": 0,
+      "sourceLine": 49492
+    },
+    {
+      "configId": 310129,
+      "petId": 500158,
+      "name": "火烈鹰",
+      "family": 0,
+      "sourceLine": 49493
+    },
+    {
+      "configId": 310135,
+      "petId": 500164,
+      "name": "雷灵苞",
+      "family": 0,
+      "sourceLine": 49494
+    },
+    {
+      "configId": 310136,
+      "petId": 500165,
+      "name": "雷灵朵",
+      "family": 0,
+      "sourceLine": 49495
+    },
+    {
+      "configId": 310137,
+      "petId": 500166,
+      "name": "电音花",
+      "family": 0,
+      "sourceLine": 49496
+    },
+    {
+      "configId": 310138,
+      "petId": 500167,
+      "name": "幼雷爪翼",
+      "family": 0,
+      "sourceLine": 49497
+    },
+    {
+      "configId": 310139,
+      "petId": 500168,
+      "name": "霆羽兽",
+      "family": 0,
+      "sourceLine": 49498
+    },
+    {
+      "configId": 310144,
+      "petId": 500173,
+      "name": "雷灵仔",
+      "family": 0,
+      "sourceLine": 49499
+    },
+    {
+      "configId": 310145,
+      "petId": 500174,
+      "name": "雷灵偶",
+      "family": 0,
+      "sourceLine": 49500
+    },
+    {
+      "configId": 310146,
+      "petId": 500175,
+      "name": "电灵偶",
+      "family": 0,
+      "sourceLine": 49501
+    },
+    {
+      "configId": 310150,
+      "petId": 500179,
+      "name": "竖耳蝠",
+      "family": 0,
+      "sourceLine": 49502
+    },
+    {
+      "configId": 310151,
+      "petId": 500180,
+      "name": "嘻哈蝠",
+      "family": 0,
+      "sourceLine": 49503
+    },
+    {
+      "configId": 310152,
+      "petId": 500181,
+      "name": "笑面蝠",
+      "family": 0,
+      "sourceLine": 49504
+    },
+    {
+      "configId": 310157,
+      "petId": 500186,
+      "name": "布鲁达",
+      "family": 0,
+      "sourceLine": 49505
+    },
+    {
+      "configId": 310158,
+      "petId": 500187,
+      "name": "蓝羽西格尼",
+      "family": 0,
+      "sourceLine": 49506
+    },
+    {
+      "configId": 310285,
+      "petId": 500206,
+      "name": "驮驮龙",
+      "family": 0,
+      "sourceLine": 49507
+    },
+    {
+      "configId": 310286,
+      "petId": 500207,
+      "name": "棕木鹿",
+      "family": 0,
+      "sourceLine": 49508
+    },
+    {
+      "configId": 310287,
+      "petId": 500208,
+      "name": "松野鹿",
+      "family": 0,
+      "sourceLine": 49509
+    },
+    {
+      "configId": 310288,
+      "petId": 500209,
+      "name": "森境鹿",
+      "family": 0,
+      "sourceLine": 49510
+    },
+    {
+      "configId": 310290,
+      "petId": 500211,
+      "name": "火岩灵",
+      "family": 0,
+      "sourceLine": 49511
+    },
+    {
+      "configId": 310291,
+      "petId": 500212,
+      "name": "火岩卫",
+      "family": 0,
+      "sourceLine": 49512
+    },
+    {
+      "configId": 310292,
+      "petId": 500213,
+      "name": "菇噜噜",
+      "family": 0,
+      "sourceLine": 49513
+    },
+    {
+      "configId": 310293,
+      "petId": 500214,
+      "name": "燃喵",
+      "family": 0,
+      "sourceLine": 49514
+    },
+    {
+      "configId": 310294,
+      "petId": 500215,
+      "name": "炎豹",
+      "family": 0,
+      "sourceLine": 49515
+    },
+    {
+      "configId": 310295,
+      "petId": 500216,
+      "name": "烈豹",
+      "family": 0,
+      "sourceLine": 49516
+    },
+    {
+      "configId": 310299,
+      "petId": 500220,
+      "name": "星云伊欧",
+      "family": 0,
+      "sourceLine": 49517
+    },
+    {
+      "configId": 310316,
+      "petId": 500244,
+      "name": "焰哞哞",
+      "family": 0,
+      "sourceLine": 49518
+    },
+    {
+      "configId": 310317,
+      "petId": 500245,
+      "name": "焰牛牛",
+      "family": 0,
+      "sourceLine": 49519
+    },
+    {
+      "configId": 310318,
+      "petId": 500246,
+      "name": "烈焰角牛",
+      "family": 0,
+      "sourceLine": 49520
+    },
+    {
+      "configId": 310319,
+      "petId": 500247,
+      "name": "茸茸鼠",
+      "family": 0,
+      "sourceLine": 49521
+    },
+    {
+      "configId": 310320,
+      "petId": 500248,
+      "name": "球飞鼠",
+      "family": 0,
+      "sourceLine": 49522
+    },
+    {
+      "configId": 310321,
+      "petId": 500249,
+      "name": "绒翼鼠",
+      "family": 0,
+      "sourceLine": 49523
+    },
+    {
+      "configId": 310326,
+      "petId": 500254,
+      "name": "稚牙虎",
+      "family": 0,
+      "sourceLine": 49524
+    },
+    {
+      "configId": 310327,
+      "petId": 500255,
+      "name": "尖牙虎",
+      "family": 0,
+      "sourceLine": 49525
+    },
+    {
+      "configId": 310328,
+      "petId": 500256,
+      "name": "利牙虎",
+      "family": 0,
+      "sourceLine": 49526
+    },
+    {
+      "configId": 310330,
+      "petId": 500258,
+      "name": "小芽狐",
+      "family": 0,
+      "sourceLine": 49527
+    },
+    {
+      "configId": 310331,
+      "petId": 500259,
+      "name": "蓬尾狐",
+      "family": 0,
+      "sourceLine": 49528
+    },
+    {
+      "configId": 310332,
+      "petId": 500260,
+      "name": "萝冠灵狐",
+      "family": 0,
+      "sourceLine": 49529
+    },
+    {
+      "configId": 310333,
+      "petId": 500261,
+      "name": "河狸仔",
+      "family": 0,
+      "sourceLine": 49530
+    },
+    {
+      "configId": 310334,
+      "petId": 500262,
+      "name": "波河狸",
+      "family": 0,
+      "sourceLine": 49531
+    },
+    {
+      "configId": 310335,
+      "petId": 500263,
+      "name": "河狸大师",
+      "family": 0,
+      "sourceLine": 49532
+    },
+    {
+      "configId": 310365,
+      "petId": 500293,
+      "name": "爆爆鲨",
+      "family": 0,
+      "sourceLine": 49533
+    },
+    {
+      "configId": 310366,
+      "petId": 500294,
+      "name": "烈猛鲨",
+      "family": 0,
+      "sourceLine": 49534
+    },
+    {
+      "configId": 310367,
+      "petId": 500295,
+      "name": "猎燃狂鲨",
+      "family": 0,
+      "sourceLine": 49535
+    },
+    {
+      "configId": 310369,
+      "petId": 500297,
+      "name": "苗鸡",
+      "family": 0,
+      "sourceLine": 49536
+    },
+    {
+      "configId": 310376,
+      "petId": 500304,
+      "name": "库库",
+      "family": 0,
+      "sourceLine": 49537
+    },
+    {
+      "configId": 310377,
+      "petId": 500305,
+      "name": "库库尔",
+      "family": 0,
+      "sourceLine": 49538
+    },
+    {
+      "configId": 310378,
+      "petId": 500306,
+      "name": "库库尔克",
+      "family": 0,
+      "sourceLine": 49539
+    },
+    {
+      "configId": 310385,
+      "petId": 500313,
+      "name": "绒心布里尼",
+      "family": 0,
+      "sourceLine": 49540
+    },
+    {
+      "configId": 310391,
+      "petId": 500319,
+      "name": "笑般若",
+      "family": 0,
+      "sourceLine": 49541
+    },
+    {
+      "configId": 310392,
+      "petId": 500320,
+      "name": "嗔怨坊",
+      "family": 0,
+      "sourceLine": 49542
+    },
+    {
+      "configId": 310393,
+      "petId": 500321,
+      "name": "狱鬼面",
+      "family": 0,
+      "sourceLine": 49543
+    },
+    {
+      "configId": 310425,
+      "petId": 500353,
+      "name": "旋风鹰",
+      "family": 0,
+      "sourceLine": 49544
+    },
+    {
+      "configId": 310426,
+      "petId": 500354,
+      "name": "小暮鸮",
+      "family": 0,
+      "sourceLine": 49545
+    },
+    {
+      "configId": 310427,
+      "petId": 500355,
+      "name": "夜猫鸮",
+      "family": 0,
+      "sourceLine": 49546
+    },
+    {
+      "configId": 310429,
+      "petId": 500357,
+      "name": "啵啵丁",
+      "family": 0,
+      "sourceLine": 49547
+    },
+    {
+      "configId": 310430,
+      "petId": 500358,
+      "name": "绒绒云",
+      "family": 0,
+      "sourceLine": 49548
+    },
+    {
+      "configId": 310435,
+      "petId": 500365,
+      "name": "萤萤",
+      "family": 0,
+      "sourceLine": 49549
+    },
+    {
+      "configId": 310436,
+      "petId": 500366,
+      "name": "闪闪萤",
+      "family": 0,
+      "sourceLine": 49550
+    },
+    {
+      "configId": 310437,
+      "petId": 500367,
+      "name": "晶晶萤",
+      "family": 0,
+      "sourceLine": 49551
+    },
+    {
+      "configId": 310438,
+      "petId": 500368,
+      "name": "小音浮",
+      "family": 0,
+      "sourceLine": 49552
+    },
+    {
+      "configId": 310439,
+      "petId": 500369,
+      "name": "乐乐蛙",
+      "family": 0,
+      "sourceLine": 49553
+    },
+    {
+      "configId": 310440,
+      "petId": 500370,
+      "name": "音霸蛙",
+      "family": 0,
+      "sourceLine": 49554
+    },
+    {
+      "configId": 310441,
+      "petId": 500371,
+      "name": "摩空球",
+      "family": 0,
+      "sourceLine": 49555
+    },
+    {
+      "configId": 310467,
+      "petId": 500399,
+      "name": "浮云",
+      "family": 0,
+      "sourceLine": 49556
+    },
+    {
+      "configId": 310487,
+      "petId": 500419,
+      "name": "粒粒蜥",
+      "family": 0,
+      "sourceLine": 49557
+    },
+    {
+      "configId": 310488,
+      "petId": 500420,
+      "name": "粒扎德",
+      "family": 0,
+      "sourceLine": 49558
+    },
+    {
+      "configId": 310489,
+      "petId": 500421,
+      "name": "粒粒大王",
+      "family": 0,
+      "sourceLine": 49559
+    },
+    {
+      "configId": 310535,
+      "petId": 500467,
+      "name": "小岩蹄",
+      "family": 0,
+      "sourceLine": 49560
+    },
+    {
+      "configId": 310536,
+      "petId": 500468,
+      "name": "重岩蹄",
+      "family": 0,
+      "sourceLine": 49561
+    },
+    {
+      "configId": 310537,
+      "petId": 500469,
+      "name": "跳跳稻草人",
+      "family": 0,
+      "sourceLine": 49562
+    },
+    {
+      "configId": 310538,
+      "petId": 500470,
+      "name": "秋日守望者",
+      "family": 0,
+      "sourceLine": 49563
+    },
+    {
+      "configId": 310630,
+      "petId": 500470,
+      "name": "秋日守望者",
+      "family": 0,
+      "sourceLine": 49569
+    },
+    {
+      "configId": 310584,
+      "petId": 500516,
+      "name": "木兜兜",
+      "family": 0,
+      "sourceLine": 49564
+    },
+    {
+      "configId": 310585,
+      "petId": 500517,
+      "name": "林蓬蓬",
+      "family": 0,
+      "sourceLine": 49565
+    },
+    {
+      "configId": 310586,
+      "petId": 500518,
+      "name": "森浮浮",
+      "family": 0,
+      "sourceLine": 49566
+    },
+    {
+      "configId": 310625,
+      "petId": 500557,
+      "name": "小黑小白",
+      "family": 0,
+      "sourceLine": 49567
+    },
+    {
+      "configId": 310626,
+      "petId": 500558,
+      "name": "黑白无安",
+      "family": 0,
+      "sourceLine": 49568
+    },
+    {
+      "configId": 310644,
+      "petId": 500576,
+      "name": "雷咚咚",
+      "family": 0,
+      "sourceLine": 49572
+    },
+    {
+      "configId": 310667,
+      "petId": 500599,
+      "name": "咩嗷仔",
+      "family": 0,
+      "sourceLine": 49573
+    },
+    {
+      "configId": 310668,
+      "petId": 500600,
+      "name": "咩呜狼",
+      "family": 0,
+      "sourceLine": 49574
+    },
+    {
+      "configId": 310669,
+      "petId": 500601,
+      "name": "羊面悍狼",
+      "family": 0,
+      "sourceLine": 49575
+    },
+    {
+      "configId": 310670,
+      "petId": 500602,
+      "name": "宝箱怪",
+      "family": 0,
+      "sourceLine": 49576
+    },
+    {
+      "configId": 310673,
+      "petId": 500605,
+      "name": "长尾啾",
+      "family": 0,
+      "sourceLine": 49577
+    },
+    {
+      "configId": 310674,
+      "petId": 500606,
+      "name": "飞信雀",
+      "family": 0,
+      "sourceLine": 49578
+    },
+    {
+      "configId": 310677,
+      "petId": 500609,
+      "name": "青华幼狐",
+      "family": 0,
+      "sourceLine": 49579
+    },
+    {
+      "configId": 310678,
+      "petId": 500610,
+      "name": "绮华灵狐",
+      "family": 0,
+      "sourceLine": 49580
+    },
+    {
+      "configId": 310679,
+      "petId": 500611,
+      "name": "梦华九尾",
+      "family": 0,
+      "sourceLine": 49581
+    },
+    {
+      "configId": 310786,
+      "petId": 500713,
+      "name": "蓝宝刺",
+      "family": 0,
+      "sourceLine": 49582
+    },
+    {
+      "configId": 310787,
+      "petId": 500714,
+      "name": "蓝角刺",
+      "family": 0,
+      "sourceLine": 49583
+    },
+    {
+      "configId": 310788,
+      "petId": 500715,
+      "name": "蓝晶刺",
+      "family": 0,
+      "sourceLine": 49584
+    },
+    {
+      "configId": 310837,
+      "petId": 500764,
+      "name": "炽龙仔",
+      "family": 0,
+      "sourceLine": 49585
+    },
+    {
+      "configId": 310838,
+      "petId": 500765,
+      "name": "炽煌龙",
+      "family": 0,
+      "sourceLine": 49586
+    },
+    {
+      "configId": 310839,
+      "petId": 500766,
+      "name": "燎焰炽龙",
+      "family": 0,
+      "sourceLine": 49587
+    },
+    {
+      "configId": 310642,
+      "petId": 500812,
+      "name": "猪勇力",
+      "family": 0,
+      "sourceLine": 49570
+    },
+    {
+      "configId": 310643,
+      "petId": 500813,
+      "name": "灼加野猪",
+      "family": 0,
+      "sourceLine": 49571
+    },
+    {
+      "configId": 310861,
+      "petId": 500815,
+      "name": "幽幽稻草人",
+      "family": 0,
+      "sourceLine": 49591
+    },
+    {
+      "configId": 310862,
+      "petId": 500816,
+      "name": "暗夜守望者",
+      "family": 0,
+      "sourceLine": 49592
+    },
+    {
+      "configId": 310863,
+      "petId": 500817,
+      "name": "椒鸡",
+      "family": 0,
+      "sourceLine": 49593
+    },
+    {
+      "configId": 310864,
+      "petId": 500818,
+      "name": "辣鸡",
+      "family": 0,
+      "sourceLine": 49594
+    },
+    {
+      "configId": 310865,
+      "petId": 500819,
+      "name": "噼啪丁",
+      "family": 0,
+      "sourceLine": 49595
+    },
+    {
+      "configId": 310866,
+      "petId": 500820,
+      "name": "雷雷云",
+      "family": 0,
+      "sourceLine": 49596
+    },
+    {
+      "configId": 310910,
+      "petId": 500871,
+      "name": "玉鳞玄龙",
+      "family": 0,
+      "sourceLine": 49597
+    },
+    {
+      "configId": 310941,
+      "petId": 500896,
+      "name": "蒜绒",
+      "family": 0,
+      "sourceLine": 49600
+    },
+    {
+      "configId": 310942,
+      "petId": 500897,
+      "name": "蒜鸟",
+      "family": 0,
+      "sourceLine": 49601
+    },
+    {
+      "configId": 310961,
+      "petId": 500932,
+      "name": "耶罗达",
+      "family": 0,
+      "sourceLine": 49602
+    },
+    {
+      "configId": 310962,
+      "petId": 500933,
+      "name": "黄羽阿尔比",
+      "family": 0,
+      "sourceLine": 49603
     }
   ]
 }

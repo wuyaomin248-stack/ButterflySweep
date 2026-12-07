@@ -23,6 +23,16 @@ def main() -> None:
         raise SystemExit('gcc is required; use the installed MinGW toolchain')
     if not (args.sdk / 'cabbird/sdk/cabbird_sdk.h').is_file():
         raise SystemExit('Pass --sdk with the Cabbird 1.2.0 public include directory')
+    targets = json.loads((ROOT / 'targets.json').read_text(encoding='utf-8'))['availableTargets']
+    if len(targets) > 256 or len({t['configId'] for t in targets}) != len(targets):
+        raise SystemExit('Target catalog exceeds capacity or contains duplicate IDs')
+    lines = ['/* Generated game data from targets.json; names are not UI messages. */',
+             'static const SweepTarget sweep_available_targets[] = {']
+    for target in targets:
+        name = ''.join('\\x%02x' % byte for byte in target['name'].encode('utf-8'))
+        lines.append('    {%d, %d, %du, "%s"},' % (target['configId'], target['petId'], target['family'], name))
+    lines.extend(['};', '#define SWEEP_AVAILABLE_COUNT (sizeof(sweep_available_targets)/sizeof(sweep_available_targets[0]))', ''])
+    (ROOT / 'target_catalog.h').write_text('\n'.join(lines), encoding='utf-8', newline='\n')
     mail_script = (ROOT / 'mail_sender.ps1').read_text(encoding='utf-8')
     encoded = base64.b64encode(mail_script.encode('utf-16-le')).decode('ascii')
     if len(encoded) > 15000:
@@ -36,7 +46,7 @@ def main() -> None:
                '.temp/test_tracking_settings_queue.c', '.temp/test_route_arrival_clock.c', '.temp/test_route_player_wait.c',
                '.temp/test_route_motion.c', '.temp/test_route_scan_wait.c', '.temp/test_route_export.c', 'tests/test_route_target_wait.c',
                '.temp/test_daily_stats.c', '.temp/test_daily_clock.c', 'tests/test_start_command_gap.c',
-                '.temp/test_ui_repair.c', 'tests/test_damage_bridge.c', 'tests/test_route_recovery.c', 'tests/test_mail.c', 'tests/test_mail_plugin.c')]
+                '.temp/test_ui_repair.c', 'tests/test_damage_bridge.c', 'tests/test_route_recovery.c', 'tests/test_continuous_recovery.c', 'tests/test_stop_lifecycle.c', 'tests/test_mail.c', 'tests/test_mail_plugin.c', '.temp/test_target_selection.c')]
     subprocess.run([sys.executable, str(ROOT / '.temp/test_damage_lua.py')], check=True)
     inputs = {ROOT / name for name in ('build.py', 'verify_package.py', 'manifest.json', 'targets.json', 'README.md', 'damage.lua', 'mail_sender.ps1', 'tests/test_mail_sender.ps1', '.temp/test_damage_lua.py', '.temp/verify_route_export.py')}
     inputs.update((ROOT / 'locales').glob('*.json'))
@@ -142,6 +152,17 @@ def main() -> None:
                     '-I', str(args.sdk), str(ROOT / 'tests/test_route_recovery.c'),
                     '-o', str(recovery_test), '-lkernel32'], check=True)
     subprocess.run([str(recovery_test), str(out / 'plugin.dll')], check=True)
+    for name in ('test_continuous_recovery', 'test_stop_lifecycle'):
+        test = ROOT / 'out' / (name + '.exe')
+        subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
+                        '-I', str(args.sdk), str(ROOT / 'tests' / (name + '.c')),
+                        '-o', str(test), '-lkernel32'], check=True)
+        subprocess.run([str(test), str(out / 'plugin.dll')], check=True)
+    selection_test = ROOT / 'out/test_target_selection.exe'
+    subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-municode',
+                    '-I', str(args.sdk), str(ROOT / '.temp/test_target_selection.c'),
+                    '-o', str(selection_test), '-lkernel32'], check=True)
+    subprocess.run([str(selection_test), str(out / 'plugin.dll')], check=True)
     mail_test = ROOT / 'out/test_mail.exe'
     subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                     str(ROOT / 'tests/test_mail.c'), '-o', str(mail_test), '-lkernel32', '-lmsvcrt'], check=True)
@@ -165,7 +186,7 @@ def main() -> None:
     print(json.dumps({'package': str(out), 'dll_sha256': compiled_sha,
                       'dll_bytes': binary.stat().st_size, 'policy_tests': 'passed', 'route_state_tests': 'passed',
                       'public_abi_scenarios': 'passed', 'hotkey_abi_scenarios': 'passed',
-                      'stop_interleaving': 'passed', 'settings_contention': 'passed', 'arrival_clock': 'passed', 'transient_player_wait': 'passed', 'route_motion_hold': 'passed', 'transient_scan_wait': 'passed', 'route_export': 'passed', 'two_round_target_wait': 'passed', 'daily_stats': 'passed', 'daily_clock': 'passed', 'start_command_player_gap': 'passed', 'ui_repair': 'passed', 'lua_damage_scenarios': 'passed', 'lua_damage_bridge': 'passed', 'route_teleport_recovery': 'passed', 'mail_transport_and_dpapi': 'passed', 'mail_public_abi': 'passed', 'mail_message_validation': 'passed',
+                      'stop_interleaving': 'passed', 'settings_contention': 'passed', 'arrival_clock': 'passed', 'transient_player_wait': 'passed', 'route_motion_hold': 'passed', 'transient_scan_wait': 'passed', 'route_export': 'passed', 'two_round_target_wait': 'passed', 'daily_stats': 'passed', 'daily_clock': 'passed', 'start_command_player_gap': 'passed', 'ui_repair': 'passed', 'lua_damage_scenarios': 'passed', 'lua_damage_bridge': 'passed', 'route_teleport_recovery': 'passed', 'continuous_recovery': 'passed', 'stop_lifecycle': 'passed', 'target_selection_abi': 'passed', 'mail_transport_and_dpapi': 'passed', 'mail_public_abi': 'passed', 'mail_message_validation': 'passed',
                       'build_input_count': len(before), 'build_inputs_unchanged': True,
                       'source_sha256': {Path(name).relative_to(ROOT).as_posix(): digest for name, digest in before.items()
                                         if Path(name).is_relative_to(ROOT)}, 'package_checks': checks}, indent=2))

@@ -1,5 +1,6 @@
-ButterflySweep main source: 0.6.2+local.mail.1 CN official-client edition, AGPL-3.0-only
-Includes optional QQ SMTP notifications; the existing v0.6.1 release package does not include this feature.
+ButterflySweep main source: 0.7.1+local.lua-pet.1 CN official-client edition, AGPL-3.0-only
+Adds species selection, fixes the Lua species check, and retains bounded recovery, stop guards and optional QQ notifications.
+25 offline regression gates; the existing v0.6.1 release package is unchanged.
 Public SDK: CabbirdAP/Cabbird v1.2.0
 https://github.com/CabbirdAP/Cabbird/tree/v1.2.0
 Windows x64: Python 3.11+, pefile, lupa, MinGW-w64 gcc in PATH

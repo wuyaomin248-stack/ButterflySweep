@@ -61,6 +61,7 @@ int main(void) {
     b.version++;assert(sweep_same_individual(&a,&b) && !sweep_same_lifetime(&a,&b));
     b=a;b.server_uid++;assert(!sweep_same_individual(&a,&b));
     b=a;b.entity_id++;assert(sweep_same_individual(&a,&b) && !sweep_same_lifetime(&a,&b));
+    b=a;b.unit_uid++;assert(sweep_same_individual(&a,&b) && !sweep_same_lifetime(&a,&b));
     b=a;b.config_id++;assert(!sweep_same_individual(&a,&b));
     a.server_uid=0;b=a;assert(sweep_same_individual(&a,&b));
     b.unit_uid++;assert(!sweep_same_individual(&a,&b));

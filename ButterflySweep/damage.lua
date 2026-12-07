@@ -8,7 +8,9 @@ local ok, value = pcall(function()
     local EM = BW.EntityManager
     local MFU = CS.Lens.Gameplay.Utility.MyFloatUtility
     local normal = BW.EMonsterSpecialType.Normal
-    local species = {[310014]=true,[310015]=true,[310016]=true,[310857]=true,[310858]=true,[310859]=true}
+    local enemy = CS.Azur.Gameplay.Table.TDEnemyTable.GetData(configId)
+    -- TDEnemy's shipped XLua wrapper exposes petId; GetBasePetId is C#-only.
+    assert(enemy and tonumber(enemy.petId) == expectedPetId, "species_mapping_changed")
     local function entity(h)
         if not h or not h:IsValid() then return nil end
         local e = h.entity
@@ -31,7 +33,7 @@ local ok, value = pcall(function()
     end
     local target = EM.GetEntity(targetId)
     local first = assert(entity(target), "target_missing")
-    assert(tonumber(first.configId) == configId and species[configId], "species_changed")
+    assert(tonumber(first.configId) == configId, "species_changed")
     assert(tonumber(first.objIndex) == poolIndex and tonumber(first.version) == targetVersion, "lifetime_changed")
     local lifetime = tostring(first.UUID)
     local origin = assert(md:GetPosition(), "player_position")

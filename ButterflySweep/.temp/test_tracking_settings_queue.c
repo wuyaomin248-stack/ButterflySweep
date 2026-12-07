@@ -34,7 +34,7 @@ int main(void) {
     CabbirdUnityPlayerServiceV1 player={.struct_size=sizeof(player),.service_version=1,.snapshot=here};
     CabbirdIl2CppApiV1 api={.struct_size=sizeof(api),.api_version=1,.il2cpp_field_static_get_value=static_map,
         .il2cpp_field_get_value=map_field,.il2cpp_object_get_class=map_class,.il2cpp_class_is_assignable_from=map_assign};
-    c->windows=&windows;c->config=&config;c->player=&player;c->settings=(Settings){750,13,400,1,0,0};c->started=1;c->mode=2;
+    c->windows=&windows;c->config=&config;c->player=&player;c->settings=(Settings){.interval_ms=750,.batch=13,.radius=400,.show_targets=1};c->started=1;c->mode=2;
     Settings next=c->settings;next.show_targets=0;
     AcquireSRWLockShared(&c->lock);
     ULONGLONG begin=GetTickCount64();settings_changed(c,next);

@@ -9,7 +9,7 @@ B={}
 local alive,normal=10,17
 B.EEntityAliveState={Alive=alive};B.EMonsterSpecialType={Normal=normal}
 md={entityId=9001,OnMount=false,aliveState=alive,GetPosition=function()return{x=0,y=0,z=0}end}
-d={entityId=10,configId=310014,objIndex=1,version=1,UUID='216172782119885107',IsWorldMonster=true,
+d={entityId=10,configId=310014,objIndex=1,version=1,UUID='fixture-uuid-1',IsWorldMonster=true,
  active=true,isWaitDelete=false,IsFlash=false,SpecialTypeParam=normal,SpecialParam=0,ColorfulId=0,
  aliveState=alive,aliveProperty={hp=250},GetPosition=function()return{x=10,y=0,z=0}end}
 d.BelongUnit={IsAlive=function()return true end,IsDeadBySyncData=function()return syncDead end}
@@ -50,7 +50,11 @@ end
 CS={Lens={Gameplay={Modules={BigWorld=B},Utility={MyFloatUtility={GetFloat=function(v)return v.value end}}},
  Framework={ClassManager={Get=function(t)return B.DamageElement.new()end,Free=function(e)freed=freed+1 end}}},
  CustomBattleVerifyInfo=function()return{}end,Protocal={Cs={SkillVerifyType={SkillVerifyTypeGM=7}}},
- Azur={Gameplay={Core={Misc={TimeUtility={NowMillisecond=1000}}}}}}
+ Azur={Gameplay={Core={Misc={TimeUtility={NowMillisecond=1000}}},
+   Table={TDEnemyTable={GetData=function(id)
+    -- The shipped XLua TDEnemy wrapper exposes petId, not GetBasePetId.
+    return {petId=badPetMapping and 1 or (id==310002 and 500046 or 500043)}
+   end}}}}}
 typeof=function(t)return t end
 function add_pet(active,present)
  pets.Count=1;pets[0]=handle({isPet=true,active=active,isWaitDelete=false,IsPresent=function()return present~=false end})
@@ -61,7 +65,7 @@ def run(setup=''):
     lua=LuaRuntime(unpack_returned_tuples=True)
     lua.execute(FIXTURE)
     lua.execute(setup)
-    prefix='local targetId,configId,poolIndex,targetVersion,actorId,radius=10,310014,1,1,9001,60\n'
+    prefix='local targetId,configId,poolIndex,targetVersion,actorId,radius=10,310014,1,1,9001,60\nlocal expectedPetId=500043\n'
     output=lua.execute(prefix+SCRIPT)
     return output,lua.globals()
 
@@ -71,7 +75,7 @@ assert g.d.aliveProperty.hp==-50
 for setup in [
     'md.OnMount=true', 'add_pet(true)', 'd.IsFlash=true', 'd.IsFlash=nil', 'd.SpecialTypeParam=2',
     'd.SpecialParam=1', 'd.ColorfulId=1', 'd.configId=999', 'd.version=2',
-    'd.objIndex=2', 'd.IsWorldMonster=false', 'badConfig=true',
+    'd.objIndex=2', 'd.IsWorldMonster=false', 'badConfig=true', 'badPetMapping=true',
     'd.GetPosition=function()return{x=61,y=0,z=0}end', 'md.entityId=99',
 ]:
     out,g=run(setup)
@@ -88,4 +92,4 @@ out,g=run('parseError=true');assert out.startswith('error|') and g.executed==0 a
 for mutation in ['special','version']:
     out,g=run(f"mutation='{mutation}'")
     assert out.startswith('error|') and g.executed==1,(mutation,out)
-print('PASS: actual Lua: 27 cases; unchanged coefficients, 3-hit HP finish, 8-hit bound, recalled cached pets, unknown presence blocked, dead/retired skips, pooled-object cleanup and between-hit mutations')
+print('PASS: actual Lua: 28 cases; unchanged coefficients, 3-hit HP finish, 8-hit bound, recalled cached pets, unknown presence blocked, dead/retired skips, pooled-object cleanup and between-hit mutations')

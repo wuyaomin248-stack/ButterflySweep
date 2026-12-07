@@ -37,9 +37,19 @@ def verify(package: Path, source: Path) -> dict:
     if {x['configId'] for x in targets} != {310014, 310015, 310016, 310857, 310858, 310859} or len(targets) != 6:
         raise ValueError('The fixed six-creature whitelist changed')
     if len(re.findall(r'^\s*\{\d+,', (source / 'targets.h').read_text(encoding='utf-8'), re.M)) != 6:
-        raise ValueError('Compiled whitelist must contain exactly six entries')
+        raise ValueError('The default six targets must remain unchanged')
+    available = json.loads((source / 'targets.json').read_text(encoding='utf-8'))['availableTargets']
+    compiled = re.findall(r'^\s*\{(\d+), (\d+), (\d+)u, "([^"]+)"\},', (source / 'target_catalog.h').read_text(encoding='utf-8'), re.M)
+    if len(available) != 189 or len({t['petId'] for t in available}) != 185 or len(compiled) != len(available):
+        raise ValueError('The verified selection catalog is incomplete')
+    for row, (config, pet, family, name) in zip(available, compiled):
+        encoded = ''.join('\\x%02x' % b for b in row['name'].encode('utf-8'))
+        if (int(config), int(pet), int(family), name) != (row['configId'], row['petId'], row['family'], encoded):
+            raise ValueError('Compiled target catalog differs from its source')
+        if not 310000 <= row['configId'] < 320000:
+            raise ValueError('Non-regular table range in the selection catalog')
     manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
-    if manifest['id'] != 'local.butterfly-sweep' or manifest['entry'] != 'plugin.dll' or manifest['version'] != '0.6.2+local.mail.1':
+    if manifest['id'] != 'local.butterfly-sweep' or manifest['entry'] != 'plugin.dll' or manifest['version'] != '0.7.1+local.lua-pet.1':
         raise ValueError('Wrong plugin identity or entry')
     expected = {
         'cabbird.core': 'memory-read', 'cabbird.ui': 'ui', 'cabbird.window': 'ui-window',

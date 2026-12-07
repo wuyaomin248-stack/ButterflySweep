@@ -6,7 +6,7 @@
 
 typedef struct DailyStats {
     uint32_t day;
-    uint32_t kills[SWEEP_TARGET_COUNT];
+    uint32_t kills[SWEEP_AVAILABLE_COUNT];
 } DailyStats;
 
 static int daily_valid_day(uint32_t day) {
@@ -22,7 +22,7 @@ static int daily_rollover(DailyStats *stats,uint32_t day) {
     memset(stats,0,sizeof(*stats));stats->day=day;return 1;
 }
 static int daily_add(DailyStats *stats,int32_t config) {
-    for(size_t i=0;i<SWEEP_TARGET_COUNT;++i)if(sweep_targets[i].config_id==config) {
+    for(size_t i=0;i<SWEEP_AVAILABLE_COUNT;++i)if(sweep_available_targets[i].config_id==config) {
         if(stats->kills[i]==UINT32_MAX)return -1;
         ++stats->kills[i];return 1;
     }
