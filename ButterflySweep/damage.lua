@@ -57,8 +57,7 @@ local ok, value = pcall(function()
         return d
     end
     local function number(v)
-        if type(v) == "number" then return v end
-        local n = MFU.GetFloat(v)
+        local n = type(v) == "number" and v or MFU.GetFloat(v)
         assert(type(n) == "number" and n == n and n ~= math.huge and n ~= -math.huge, "invalid_hp")
         return n
     end

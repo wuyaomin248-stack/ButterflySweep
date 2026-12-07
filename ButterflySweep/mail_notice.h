@@ -10,7 +10,7 @@
 #define MAIL_CIPHER_CAP 2049u
 
 typedef struct MailSettings {
-    int enabled;
+    int enabled, notify_pause;
     char sender[128], recipient[128], code[32];
 } MailSettings;
 typedef struct MailKey {
@@ -23,7 +23,8 @@ typedef struct MailEvent {
     double position[3];
     SYSTEMTIME time;
     char name[160];
-    int test;
+    int test, pause, state, route_reason;
+    char detail[256];
 } MailEvent;
 enum { MAIL_IDLE, MAIL_QUEUED, MAIL_SENDING, MAIL_SENT, MAIL_INVALID,
        MAIL_LAUNCH_FAILED, MAIL_SEND_FAILED, MAIL_TIMEOUT, MAIL_FULL, MAIL_CANCELLED };
@@ -60,11 +61,11 @@ static int mail_address(const char *s,int qq) {
     return dot && (!qq || !_stricmp(at,"@qq.com") || !_stricmp(at,"@vip.qq.com") || !_stricmp(at,"@foxmail.com"));
 }
 static int mail_valid(const MailSettings *s,int require_complete) {
-    if(s->enabled!=0 && s->enabled!=1)return 0;
-    if((s->sender[0] || require_complete || s->enabled) && !mail_address(s->sender,1))return 0;
+    if((s->enabled!=0 && s->enabled!=1) || (s->notify_pause!=0 && s->notify_pause!=1))return 0;
+    if((s->sender[0] || require_complete || s->enabled || s->notify_pause) && !mail_address(s->sender,1))return 0;
     if(s->recipient[0] && !mail_address(s->recipient,0))return 0;
     size_t n=strlen(s->code);
-    if((n || require_complete || s->enabled) && n!=16)return 0;
+    if((n || require_complete || s->enabled || s->notify_pause) && n!=16)return 0;
     for(size_t i=0;i<n;++i)if(!mail_alnum((unsigned char)s->code[i]))return 0;
     return 1;
 }
@@ -116,16 +117,18 @@ static int mail_same_key(const MailKey *a,const MailKey *b) {
 }
 /* Caller holds the short value lock; no allocation, file access or network work. */
 static int mail_enqueue(MailState *m,const MailEvent *event) {
-    if(!event->test) {
+    if(event->pause) {
+        if(!m->settings.notify_pause)return 0;
+    } else if(!event->test) {
         if(!m->settings.enabled || (!event->key.server_uid && !event->key.unit_uid))return 0;
         for(unsigned i=0;i<m->seen_count;++i)if(mail_same_key(&m->seen[i],&event->key))return 0;
     }
-    if(m->count==MAIL_QUEUE_LIMIT || (!event->test && m->seen_count==MAIL_SEEN_LIMIT)) {
+    if(m->count==MAIL_QUEUE_LIMIT || (!event->test && !event->pause && m->seen_count==MAIL_SEEN_LIMIT)) {
         m->result=MAIL_FULL;return 0;
     }
     m->queue[m->count++]=*event;
     /* ponytail: 256 identities per plugin session; persist this ledger if cross-reload dedup is needed. */
-    if(!event->test)m->seen[m->seen_count++]=event->key;
+    if(!event->test && !event->pause)m->seen[m->seen_count++]=event->key;
     m->result=MAIL_QUEUED;return 1;
 }
 static size_t mail_payload(const MailSettings *s,const char *subject,const char *body,char *out,size_t cap) {

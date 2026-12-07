@@ -57,6 +57,16 @@ int main(void) {
     b.map=101;assert(!mail_same_key(&a,&b));b=a;b.unit_uid=2;assert(!mail_same_key(&a,&b));
     event=(MailEvent){.test=1};state.settings.enabled=0;assert(mail_enqueue(&state,&event));
     puts("PASS: disabled no-op, stable individual dedup, bounded queue/ledger and explicit test while disabled");
+    MailState pause={0};MailEvent stop={.pause=1};
+    assert(!mail_enqueue(&pause,&stop));pause.settings.notify_pause=1;
+    pause.seen_count=MAIL_SEEN_LIMIT;
+    assert(mail_enqueue(&pause,&stop)&&pause.count==1&&pause.seen_count==MAIL_SEEN_LIMIT);
+    for(unsigned i=1;i<MAIL_QUEUE_LIMIT;++i)assert(mail_enqueue(&pause,&stop));
+    assert(!mail_enqueue(&pause,&stop)&&pause.result==MAIL_FULL);
+    MailSettings invalid={.notify_pause=1};assert(!mail_valid(&invalid,0));
+    invalid=settings;invalid.enabled=0;invalid.notify_pause=1;assert(mail_valid(&invalid,0));
+    invalid.notify_pause=2;assert(!mail_valid(&invalid,0));
+    puts("PASS: independent pause toggle requires valid credentials, shares queue bound and never consumes special-individual ledger");
     char payload[8192];size_t size=mail_payload(&settings,"Fixture subject","line1\nline2",payload,sizeof(payload));
     assert(size&&strstr(payload,"\"recipient\":\"fixture@qq.com\"")&&strstr(payload,"6c696e65310a6c696e6532"));
     strcpy(settings.recipient,"recipient@example.com");size=mail_payload(&settings,"Fixture subject","line1\nline2",payload,sizeof(payload));

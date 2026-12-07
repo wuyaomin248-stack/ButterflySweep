@@ -5,7 +5,7 @@
   "description": "Search and select wild creature species, track protected individuals and clear selected ordinary targets along up to 32 route points",
   "author": "Local",
   "license": "AGPL-3.0-only",
-  "version": "0.7.1+local.lua-pet.1",
+  "version": "0.7.2+local.pause-mail.1",
   "entry": "plugin.dll",
   "api": {
     "major": 1,

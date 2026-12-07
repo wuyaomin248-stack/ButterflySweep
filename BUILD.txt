@@ -1,6 +1,6 @@
-ButterflySweep main source: 0.7.1+local.lua-pet.1 CN official-client edition, AGPL-3.0-only
-Adds species selection, fixes the Lua species check, and retains bounded recovery, stop guards and optional QQ notifications.
-25 offline regression gates; the existing v0.6.1 release package is unchanged.
+ButterflySweep main source: 0.7.2+local.pause-mail.1 CN official-client edition, AGPL-3.0-only
+Adds an independent abnormal continuous-stop email toggle and finite numeric checks, retaining species selection, bounded recovery and stop guards.
+Existing offline gates plus actual-DLL pause notification and numeric regressions; the existing v0.6.1 release package is unchanged.
 Public SDK: CabbirdAP/Cabbird v1.2.0
 https://github.com/CabbirdAP/Cabbird/tree/v1.2.0
 Windows x64: Python 3.11+, pefile, lupa, MinGW-w64 gcc in PATH

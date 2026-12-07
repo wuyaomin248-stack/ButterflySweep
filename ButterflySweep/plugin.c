@@ -187,6 +187,7 @@ typedef struct Context {
 } Context;
 
 static void queue_special_mail(Context *c,const SweepRow *row);
+static void queue_pause_mail(Context *c,int state,int route_reason,const char *detail);
 
 /* Stop may be posted after update consumed this frame's command. */
 static int action_cancelled(Context *c,LONG epoch) {
@@ -240,6 +241,18 @@ static void ui_text(Context *c,const char *value) {
 }
 static void draw_text(Context *c,const char *key,const char *fallback) {
     char b[512];text(c,key,fallback,NULL,0,b,sizeof(b));ui_text(c,b);
+}
+static void route_reason_text(Context *c,int reason,char *out,size_t cap) {
+    static const char *reason_keys[]={"roundtrip.reason-none","roundtrip.reason-stop","roundtrip.reason-map","roundtrip.reason-player","roundtrip.reason-points","roundtrip.reason-scan","roundtrip.reason-special","roundtrip.reason-teleport","roundtrip.reason-timeout","roundtrip.reason-changed","roundtrip.reason-away","roundtrip.reason-reverted","roundtrip.reason-refused"};
+    static const char *reason_words[]={"Check the route","Stopped","Map unknown or different","Player snapshot unavailable","Add at least two distinct points on the current map","A complete fresh scan is required","Special target found: automatic actions stopped","Teleport failed or another request intervened","Teleport confirmation timed out","Player or scene changed; route stopped","Player left the current point","Game reverted the teleport","Host refused the teleport; see log"};
+    reason=reason>=0 && reason<(int)COUNT_OF(reason_keys)?reason:RT_REASON_NONE;
+    text(c,reason_keys[reason],reason_words[reason],NULL,0,out,cap);
+}
+static void sweep_state_text(Context *c,int st,char *out,size_t cap) {
+    static const char *keys[]={"state.idle","state.ready","state.empty","state.special","state.incomplete","state.binding","state.player","state.timeout","state.capacity","state.changed","state.error","state.source-empty","state.no-nearby","state.unsupported"};
+    static const char *words[]={"Stopped","Ready","No matching live targets","Special target found: sweep stopped","Incomplete target data: sweep stopped","Game binding unavailable","No authoritative player","Server death unconfirmed: sweep stopped","Observation capacity reached: reload the plugin","Scene, player or target changed: stopped","Native call failed: stopped","Host entity list is empty; stay in the world and scan again","No loaded targets inside this radius; move closer and scan again","Unsupported live target; sweep stopped"};
+    st=st>=0 && st<(int)COUNT_OF(keys)?st:ST_ERROR;
+    text(c,keys[st],words[st],NULL,0,out,cap);
 }
 static void log_detail(Context *c,const char *event,const char *detail) {
     char b[512];_snprintf(b,sizeof(b)-1,"ButterflySweep %s: %s",event,detail);b[sizeof(b)-1]=0;
@@ -311,6 +324,7 @@ static void publish(Context *c) {
     }
 }
 static void halt(Context *c,int reason,const char *detail) {
+    if(reason!=ST_SPECIAL)queue_pause_mail(c,reason,RT_REASON_NONE,detail);
     c->mode=0;c->game.state=reason;
     if(rt_active(&c->roundtrip)){rt_end(&c->roundtrip,reason==ST_SPECIAL?RT_REASON_SPECIAL:RT_REASON_SCAN);c->rt_resume_continuous=0;c->rt_comparison.comparable=0;}
     copy_string(c->game.detail,sizeof(c->game.detail),detail,strlen(detail));
@@ -609,6 +623,7 @@ static void add_species(Context *c,const SweepRow *r) {
 typedef struct Work {Context *c;Settings settings;RTSettings trip_settings;int command, allow_sweep;LONG stop_epoch;CabbirdUnityPlayerSnapshotV1 player;} Work;
 static int live_player(CabbirdStatusV1 result,const CabbirdUnityPlayerSnapshotV1 *p);
 static void roundtrip_stop(Context *c,int reason) {
+    if(reason!=RT_REASON_STOP && reason!=RT_REASON_SPECIAL)queue_pause_mail(c,ST_IDLE,reason,"");
     if(rt_active(&c->roundtrip)) {
         char message[160];_snprintf(message,sizeof(message),"phase=%d reason=%d point=%u/%u",
             c->roundtrip.phase,reason,c->roundtrip.index+1,c->roundtrip.settings.count);
@@ -789,7 +804,7 @@ static int roundtrip_drive(Work *w,const CabbirdIl2CppApiV1 *a,uint64_t now,uint
         int arrived=rt_result(r,now,OK(queried),result.request_sequence,result.result_code,result.entity_id,result.applied_position,1,fresh.position);
         if(arrived<0) {
             if(roundtrip_retry(c,now))return 0;
-            c->mode=0;c->rt_resume_continuous=0;return 0;
+            roundtrip_stop(c,r->reason);return 0;
         }
         if(arrived && (!rt_near(result.measured_position,r->target) || !isfinite(result.position_error) ||
                        result.position_error<0 || result.position_error>RT_POSITION_TOLERANCE)) {
@@ -864,7 +879,7 @@ static CabbirdStatusV1 CABBIRD_CALL game_work(void *raw,const CabbirdIl2CppApiV1
     roundtrip_record(w,a);
     c->scan_complete=0;c->rt_after_complete=0;
     if(rt_active(&c->roundtrip) && (c->roundtrip.generation!=w->player.generation || c->roundtrip.entity!=w->player.entity_id)) {
-        rt_end(&c->roundtrip,RT_REASON_CHANGED);c->mode=0;c->rt_resume_continuous=0;
+        roundtrip_stop(c,RT_REASON_CHANGED);
     }
     if(c->world_epoch!=w->player.generation || c->player_address!=w->player.entity_id || settings_changed) {
         /* Mount changes advance the host identity epoch; retain continuous intent and the
@@ -1354,6 +1369,7 @@ static int restore_mail(Context *c) {
     CabbirdGenerationHandleV1 doc={0};MailSettings s={0};
     if(!OK(c->json->parse(c->json->user,(CabbirdStringViewV1){buf,size},&doc)))return 0;
     int good=json_optional_toggle(c,doc,"enabled",&s.enabled) &&
+        json_optional_toggle(c,doc,"notifyOnPause",&s.notify_pause) &&
         mail_json_string(c,doc,"sender",s.sender,sizeof(s.sender)) &&
         mail_json_string(c,doc,"recipient",s.recipient,sizeof(s.recipient)) &&
         mail_json_string(c,doc,"authCipher",cipher,sizeof(cipher)) &&
@@ -1367,8 +1383,8 @@ static int save_mail_now(Context *c) {
     AcquireSRWLockShared(&c->lock);s=c->mail.settings;revision=c->mail.revision;ReleaseSRWLockShared(&c->lock);
     char cipher[MAIL_CIPHER_CAP],buf[4096];int n=-1;
     if(mail_valid(&s,0) && mail_cipher(1,s.code,cipher,sizeof(cipher)))
-        n=_snprintf(buf,sizeof(buf),"{\"enabled\":%s,\"sender\":\"%s\",\"recipient\":\"%s\",\"authCipher\":\"%s\"}",
-            s.enabled?"true":"false",s.sender,s.recipient,cipher);
+        n=_snprintf(buf,sizeof(buf),"{\"enabled\":%s,\"notifyOnPause\":%s,\"sender\":\"%s\",\"recipient\":\"%s\",\"authCipher\":\"%s\"}",
+            s.enabled?"true":"false",s.notify_pause?"true":"false",s.sender,s.recipient,cipher);
     int good=n>0 && (size_t)n<sizeof(buf) && OK(c->config->write_atomic(c->config->user,sv(MAIL_CONFIG_ID),1,
         (CabbirdByteSpanV1){(const uint8_t*)buf,(size_t)n}));
     AcquireSRWLockExclusive(&c->lock);
@@ -1399,6 +1415,22 @@ static void queue_special_mail(Context *c,const SweepRow *row) {
     copy_string(event.name,sizeof(event.name),row->name,strlen(row->name));
     AcquireSRWLockExclusive(&c->lock);mail_enqueue(&c->mail,&event);ReleaseSRWLockExclusive(&c->lock);
 }
+/* Game-only stop edge; capture before clearing continuous/linked-route intent.
+ * Transient waits and bounded route retries never enter this path. */
+static void queue_pause_mail(Context *c,int state,int route_reason,const char *detail) {
+    if((c->mode!=2 && !c->rt_resume_continuous) || !InterlockedCompareExchange(&c->started,0,0) ||
+       InterlockedCompareExchange(&c->command,0,0)!=CMD_NONE)return;
+    AcquireSRWLockShared(&c->lock);int enabled=c->mail.settings.notify_pause;ReleaseSRWLockShared(&c->lock);
+    if(!enabled)return;
+    CabbirdWindowStateV1 ws={0};ws.struct_size=sizeof(ws);
+    if(!OK(c->windows->state(c->windows->user,c->window,&ws)) || !ws.open)return;
+    MailEvent event={.pause=1,.state=state,.route_reason=route_reason};
+    event.key.map=c->rt_current_map;
+    event.point=c->rt_resume_continuous?c->roundtrip.index+1:0;
+    GetLocalTime(&event.time);copy_string(event.detail,sizeof(event.detail),detail,strlen(detail));
+    AcquireSRWLockExclusive(&c->lock);int queued=mail_enqueue(&c->mail,&event);ReleaseSRWLockExclusive(&c->lock);
+    if(queued)log_detail(c,"pause-mail","queued; continuous actions stopped; no automatic resend");
+}
 static void mail_result(Context *c,int result) {
     AcquireSRWLockExclusive(&c->lock);c->mail.result=result;c->mail.active=result==MAIL_SENDING;
     if(result==MAIL_SENT)++c->mail.sent;
@@ -1423,11 +1455,26 @@ static void mail_work(Context *c) {
     event=c->mail.queue[0];--c->mail.count;
     memmove(c->mail.queue,c->mail.queue+1,c->mail.count*sizeof(c->mail.queue[0]));
     ReleaseSRWLockExclusive(&c->lock);
-    if((!event.test && !s.enabled) || !mail_valid(&s,1)){mail_result(c,MAIL_INVALID);goto done;}
+    if((!event.test && !(event.pause?s.notify_pause:s.enabled)) || !mail_valid(&s,1)){mail_result(c,MAIL_INVALID);goto done;}
     char subject[256],body[2048],kind[192]={0},payload[8192];
-    text(c,event.test?"mail.test-subject":"mail.subject",event.test?"Butterfly Sweep: test email":"Butterfly Sweep: special target found",NULL,0,subject,sizeof(subject));
+    text(c,event.test?"mail.test-subject":event.pause?"mail.pause-subject":"mail.subject",
+        event.test?"Butterfly Sweep: test email":event.pause?"Butterfly Sweep: continuous clearing stopped unexpectedly":"Butterfly Sweep: special target found",NULL,0,subject,sizeof(subject));
     if(event.test)text(c,"mail.test-body","This is a test email from Butterfly Sweep. QQ SMTP settings are working.",NULL,0,body,sizeof(body));
-    else {
+    else if(event.pause) {
+        char reason[256],map[24],point[24],time[48];
+        if(event.route_reason)route_reason_text(c,event.route_reason,reason,sizeof(reason));
+        else sweep_state_text(c,event.state,reason,sizeof(reason));
+        if(strstr(event.detail,"dismount_or_invalid_actor"))
+            text(c,"mail.pause-mount","Dismount and check that your character is alive",NULL,0,reason,sizeof(reason));
+        else if(strstr(event.detail,"recall_local_pets"))
+            text(c,"mail.pause-pets","Recall all summoned companions before restarting",NULL,0,reason,sizeof(reason));
+        else if(strstr(event.detail,"invalid_hp"))
+            text(c,"mail.pause-number","A health or formula value is invalid; no further action was submitted",NULL,0,reason,sizeof(reason));
+        _snprintf(map,sizeof(map),"%d",event.key.map);_snprintf(point,sizeof(point),"%u",event.point);
+        _snprintf(time,sizeof(time),"%04u-%02u-%02u %02u:%02u:%02u",event.time.wYear,event.time.wMonth,event.time.wDay,event.time.wHour,event.time.wMinute,event.time.wSecond);
+        CabbirdStringViewV1 args[]={sv(reason),sv(event.detail),sv(map),sv(point),sv(time)};
+        text(c,"mail.pause-body","Continuous clearing stopped unexpectedly.\nReason: {0}\nDetails: {1}\nMap (0 = unknown): {2}\nRoute point (0 = not touring): {3}\nTime: {4}\nCheck the game and restart manually. One notice per stop; no automatic resend.",args,5,body,sizeof(body));
+    } else {
         static const char *keys[]={"mail.kind-flash","mail.kind-variant","mail.kind-colorful"};
         static const char *fallbacks[]={"Flash","Variant / special","Colorful"};
         const uint32_t flags[]={SWEEP_PROTECT_FLASH,SWEEP_PROTECT_TYPE|SWEEP_PROTECT_PARAM,SWEEP_PROTECT_COLORFUL};
@@ -1943,10 +1990,7 @@ static void draw_route_status(Context *c,const RTSettings *s,const Model *m) {
     CabbirdStringViewV1 args[]={sv(phase),sv(point),sv(count),sv(seconds),sv(cycles)};
     text(c,"roundtrip.status","Route: {0} | point {1}/{2} | {3}s | rounds {4}",args,5,line,sizeof(line));ui_text(c,line);
     if(r->phase==RT_FAILED) {
-        static const char *reason_keys[]={"roundtrip.reason-none","roundtrip.reason-stop","roundtrip.reason-map","roundtrip.reason-player","roundtrip.reason-points","roundtrip.reason-scan","roundtrip.reason-special","roundtrip.reason-teleport","roundtrip.reason-timeout","roundtrip.reason-changed","roundtrip.reason-away","roundtrip.reason-reverted","roundtrip.reason-refused"};
-        static const char *reason_words[]={"Check the route","Stopped","Map unknown or different","Player snapshot unavailable","Add at least two distinct points on the current map","A complete fresh scan is required","Special target found: automatic actions stopped","Teleport failed or another request intervened","Teleport confirmation timed out","Player or scene changed; route stopped","Player left the current point","Game reverted the teleport","Host refused the teleport; see log"};
-        int reason=r->reason>=0 && r->reason<(int)COUNT_OF(reason_keys)?r->reason:RT_REASON_NONE;
-        draw_text(c,reason_keys[reason],reason_words[reason]);
+        char reason[256];route_reason_text(c,r->reason,reason,sizeof(reason));ui_text(c,reason);
     }
 }
 static void draw_route_points(Context *c,const RTSettings *s,int record) {
@@ -2015,10 +2059,10 @@ static void draw_activity(Context *c,const Model *m,int health,uint64_t busy) {
     else if(m->mode==2)draw_text(c,"activity.running","Running - continuous sweep");
     else if(m->mode==1)draw_text(c,"activity.batch","Running - clearing this group");
     else draw_text(c,"activity.stopped","Stopped - scanning only");
-    static const char *keys[]={"state.idle","state.ready","state.empty","state.special","state.incomplete","state.binding","state.player","state.timeout","state.capacity","state.changed","state.error","state.source-empty","state.no-nearby","state.unsupported"};
-    static const char *words[]={"Stopped","Ready","No matching live targets","Special target found: sweep stopped","Incomplete target data: sweep stopped","Game binding unavailable","No authoritative player","Server death unconfirmed: sweep stopped","Observation capacity reached: reload the plugin","Scene, player or target changed: stopped","Native call failed: stopped","Host entity list is empty; stay in the world and scan again","No loaded targets inside this radius; move closer and scan again","Unsupported live target; sweep stopped"};
-    int st=m->state>=0 && m->state<(int)COUNT_OF(keys)?m->state:ST_ERROR;
-    if(st!=ST_IDLE && st!=ST_READY && st!=ST_EMPTY && !(m->mode==2 && st==ST_PLAYER))draw_text(c,keys[st],words[st]);
+    int st=m->state>=0 && m->state<=ST_UNSUPPORTED?m->state:ST_ERROR;
+    if(st!=ST_IDLE && st!=ST_READY && st!=ST_EMPTY && !(m->mode==2 && st==ST_PLAYER)) {
+        char reason[256];sweep_state_text(c,st,reason,sizeof(reason));ui_text(c,reason);
+    }
     if(m->state==ST_SPECIAL && m->protected_count) {
         char x[48],y[48],z[48],line[256];
         _snprintf(x,sizeof(x),"%.1f",m->protected_position[0]);_snprintf(y,sizeof(y),"%.1f",m->protected_position[1]);_snprintf(z,sizeof(z),"%.1f",m->protected_position[2]);
@@ -2177,6 +2221,9 @@ static void draw_mail_settings(Context *c) {
     char label[256];
     text(c,"mail.enable","Enable special-target email",NULL,0,label,sizeof(label));
     c->ui->checkbox(c->ui->user,sv(label),&c->mail_draft.enabled);
+    text(c,"mail.pause-enable","Email on abnormal continuous stop",NULL,0,label,sizeof(label));
+    c->ui->checkbox(c->ui->user,sv(label),&c->mail_draft.notify_pause);
+    draw_text(c,"mail.pause-help","Independent switch; save to apply. Manual stops, normal waits and special-target protection do not send this notice");
     text(c,"mail.sender","Sender QQ email",NULL,0,label,sizeof(label));set_item_width(c,250);
     c->ui->input_text(c->ui->user,sv(label),c->mail_draft.sender,sizeof(c->mail_draft.sender),0);
     text(c,"mail.code","SMTP authorization code",NULL,0,label,sizeof(label));set_item_width(c,250);
@@ -2384,7 +2431,7 @@ static CabbirdStatusV1 CABBIRD_CALL load(const CabbirdHostApiV1 *h,void **out) {
         c->config->unregister_schema(c->config->user,c->rt_schema);
         c->config->unregister_schema(c->config->user,c->schema);HeapFree(GetProcessHeap(),0,c);return r;
     }
-    static const char mail_schema[]="{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"enabled\",\"sender\",\"recipient\",\"authCipher\"],\"properties\":{\"enabled\":{\"type\":\"boolean\",\"default\":false},\"sender\":{\"type\":\"string\",\"maxLength\":127},\"recipient\":{\"type\":\"string\",\"maxLength\":127},\"authCipher\":{\"type\":\"string\",\"maxLength\":2048}}}";
+    static const char mail_schema[]="{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"enabled\",\"sender\",\"recipient\",\"authCipher\"],\"properties\":{\"enabled\":{\"type\":\"boolean\",\"default\":false},\"notifyOnPause\":{\"type\":\"boolean\",\"default\":false},\"sender\":{\"type\":\"string\",\"maxLength\":127},\"recipient\":{\"type\":\"string\",\"maxLength\":127},\"authCipher\":{\"type\":\"string\",\"maxLength\":2048}}}";
     r=c->config->register_schema(c->config->user,sv(MAIL_CONFIG_ID),1,
         (CabbirdByteSpanV1){(const uint8_t*)mail_schema,sizeof(mail_schema)-1},&c->mail_schema);
     if(!OK(r)) {
@@ -2447,7 +2494,7 @@ static CabbirdStatusV1 CABBIRD_CALL stop(void *raw,uint32_t deadline) {
 static void CABBIRD_CALL unload(void *raw) {if(raw){SecureZeroMemory(raw,sizeof(Context));HeapFree(GetProcessHeap(),0,raw);}}
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1 *d) {
     if(!d || d->struct_size<sizeof(*d) || d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return status(1,"invalid plugin descriptor");
-    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.7.1+local.lua-pet.1");
+    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.7.2+local.pause-mail.1");
     d->on_load=load;d->on_start=start;d->on_stop=stop;d->on_unload=unload;d->on_update=update;d->on_draw=draw;
     return status(0,NULL);
 }

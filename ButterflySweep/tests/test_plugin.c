@@ -126,7 +126,7 @@ static unsigned rt_config_writes,registered_schemas,released_schemas;
 static unsigned schema_refs[7];
 static const char *restore_mail_json,*text_edit,*text_value;
 static char saved_mail_json[4096];
-static unsigned mail_writes;static int mail_enabled,mail_password_masked;
+static unsigned mail_writes,pause_mail_queued;static int mail_enabled,mail_pause_enabled,mail_password_masked;
 static const char *restore_daily_json;
 static char saved_daily_json[1024];
 static unsigned daily_config_writes;
@@ -260,7 +260,11 @@ static CabbirdStatusV1 motion_release(void *u,CabbirdGenerationHandleV1 h){
  motion_handle=(CabbirdGenerationHandleV1){0};++motion_releases;return S(0);
 }
 static CabbirdUnityPlayerMotionServiceV1 motion_s={.struct_size=sizeof(motion_s),.service_version=1,.acquire=motion_acquire,.release=motion_release};
-static void log_(void *u,uint32_t level,CabbirdStringViewV1 s){(void)u;(void)level;(void)s;}
+static void log_(void *u,uint32_t level,CabbirdStringViewV1 s){
+ (void)u;(void)level;
+ const char prefix[]="ButterflySweep pause-mail: queued";
+ if(s.size>=sizeof(prefix)-1&&!memcmp(s.data,prefix,sizeof(prefix)-1))++pause_mail_queued;
+}
 static CabbirdStatusV1 read_(void *u,uintptr_t p,CabbirdMutableByteSpanV1 dst){(void)u;assert(!in_render);if(!p)return S(1);memcpy(dst.data,(void*)p,dst.size);return S(0);}
 static CabbirdStatusV1 player(void *u,CabbirdUnityPlayerSnapshotV1 *p){(void)u;++player_reads;if(player_missing)return S(3);p->flags=CABBIRD_UNITY_PLAYER_V1_VALID;p->generation=epoch;p->entity_id=(uint64_t)(uintptr_t)controlled_player;memcpy(p->position,player_position,sizeof(p->position));return S(0);}
 static uint64_t generation(void *u){(void)u;return snapshot_revision;}
@@ -275,7 +279,7 @@ static CabbirdStatusV1 end_(void *u,CabbirdGenerationHandleV1 h){(void)u;(void)h
 static void draw_text(void *u,CabbirdStringViewV1 s){(void)u;size_t n=strlen(rendered);if(n+s.size+2<sizeof(rendered)){memcpy(rendered+n,s.data,s.size);rendered[n+s.size]='\n';rendered[n+s.size+1]=0;}}
 static int button_(void *u,CabbirdStringViewV1 s,float w,float h,int enabled){(void)u;(void)w;(void)h;if(enabled&&click_label&&eq(s,click_label)){click_label=NULL;return 1;}return 0;}
 static int checkbox_(void *u,CabbirdStringViewV1 s,int *v){
- (void)u;if(eq(s,"Show targets"))last_show=*v;else if(eq(s,"Only special targets"))last_special=*v;else if(eq(s,"Enable special-target email"))mail_enabled=*v;else assert(eq(s,"Show selected only") || (s.size<256 && strstr(s.data,"##pet-")));
+ (void)u;if(eq(s,"Show targets"))last_show=*v;else if(eq(s,"Only special targets"))last_special=*v;else if(eq(s,"Enable special-target email"))mail_enabled=*v;else if(eq(s,"Email on abnormal continuous stop"))mail_pause_enabled=*v;else assert(eq(s,"Show selected only") || (s.size<256 && strstr(s.data,"##pet-")));
  if(toggle_label&&eq(s,toggle_label)){*v=!*v;toggle_label=NULL;return 1;}return 0;
 }
 static int text_input(void *u,CabbirdStringViewV1 label,char *value,size_t cap,uint32_t flags){
@@ -487,7 +491,7 @@ static CabbirdStatusV1 query(void *u,CabbirdStringViewV1 id,uint32_t ver,const v
 }
 static CabbirdHostApiV1 host={.struct_size=sizeof(host),.api_major=1,.api_minor=0,.query_service=query};
 static void init(void){
- restore_mail_json=text_edit=text_value=NULL;saved_mail_json[0]=0;mail_writes=0;mail_enabled=mail_password_masked=0;
+ restore_mail_json=text_edit=text_value=NULL;saved_mail_json[0]=0;mail_writes=pause_mail_queued=0;mail_enabled=mail_pause_enabled=mail_password_masked=0;
  permitted_extra_config=0;assert(!root_count);lua_calls=0;lua_unready=lua_malformed=0;
  lua_k=(K){"Lens.Framework.Managers","LuaManager",NULL,NULL,0,lua_methods,N(lua_methods)};
  array_k=(K){"System","Array",NULL,NULL,0,array_methods,N(array_methods)};
@@ -735,7 +739,7 @@ int wmain(int argc,wchar_t **argv){
  assert(argc==2);HMODULE dll=LoadLibraryW(argv[1]);assert(dll);
  CabbirdPluginEntryV1Fn entry=(CabbirdPluginEntryV1Fn)(void*)GetProcAddress(dll,"CabbirdPluginEntryV1");assert(entry);
  plugin.struct_size=sizeof(plugin);plugin.api_major=1;assert(entry(&plugin).code==0);
- assert(eq(plugin.id,"local.butterfly-sweep")&&eq(plugin.version,"0.7.1+local.lua-pet.1"));
+ assert(eq(plugin.id,"local.butterfly-sweep")&&eq(plugin.version,"0.7.2+local.pause-mail.1"));
  roundtrip_abi_scenarios();
  CabbirdPluginDescriptorV1 bad={0};bad.api_major=1;assert(entry(&bad).code==1);
  init();missing=1;void *ctx=(void*)1;assert(plugin.on_load(&host,&ctx).code==2&&ctx==NULL);
