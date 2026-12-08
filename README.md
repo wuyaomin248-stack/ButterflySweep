@@ -1,14 +1,19 @@
-# 蓝色星原捉蝶 Mod
+# 蓝色星原捉蝶 Mod（已停止维护）
+
+> **停止维护公告 · 2026-12-08**
+>
+> 本 Mod 存在破坏游戏稳定性的行为，即日起停止维护和更新。
+> 后续不再提供功能更新、问题修复或新版本适配。源码、历史版本及下方说明保留存档。
 
 自选普通目标清理、多点巡回、特殊目标保护，支持可选QQ邮箱提醒。
 
 **国服官方客户端 · Windows x64 · Cabbird 1.2.1 · 第三方非官方插件**
 
-[下载安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.8.1-report-mail.1/ButterflySweep-0.8.1-report-mail.1-windows-x64.zip) · [使用教程](docs/QUICKSTART.zh-CN.md) · [路线下载](routes/README.md) · [功能与构建](ButterflySweep/README.md)
+[历史安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.8.1-report-mail.1/ButterflySweep-0.8.1-report-mail.1-windows-x64.zip) · [使用教程](docs/QUICKSTART.zh-CN.md) · [路线下载](routes/README.md) · [功能与构建](ButterflySweep/README.md)
 
 > **使用前下坐骑，收回全部已召出的奇波。** 当前安装包为 **0.8.1-report-mail.1**；源码版本为 **`0.8.1+local.report-mail.1`**。
 
-## 本次更新 · 0.8.1 源码
+## 最后版本记录 · 0.8.1 源码
 
 - 新增独立定时运行报告：默认关闭、30分钟，间隔与开关自动保存；如实列出状态、路线、扫描时间、确认击杀和异常原因。
 - 新增路线库：最多32条路线独立保存，支持新建、重命名和选择。
