@@ -19,6 +19,10 @@
 #define CONFIG_ID "sweep-settings"
 #define RT_CONFIG_ID "route-settings"
 #define RT_LEGACY_CONFIG_ID "roundtrip-settings"
+#define RT_ROUTE_LIMIT 32u
+#define RT_NAME_CAP 96u
+#define RT_LIBRARY_BYTES ((RT_ROUTE_LIMIT+1u)*8192u)
+#define RT_IMPORT_BYTES 65536u
 #define RT_NS "Azur.Gameplay.World.Service"
 #define RT_MAP_NS "Azur.Gameplay.World.Service.Map"
 #define COUNT_OF(x) (sizeof(x)/sizeof((x)[0]))
@@ -72,6 +76,7 @@ typedef struct Model {
     double protected_position[3];
     uint64_t observed, requested, local_dead, sync_dead, unconfirmed;
     uint64_t scans, finished_ms;
+    SYSTEMTIME scanned_at;
     uint32_t managed_calls, pending, exhausted;
     double scan_ms, average_ms, max_ms;
     Species species[SWEEP_AVAILABLE_COUNT];
@@ -90,6 +95,10 @@ enum { F_CONFIG, F_ID, F_INDEX, F_VERSION, F_UNIT, F_SPECIAL, F_PARAM, F_COLORFU
        F_ACTIVE, F_DELETE, F_WORLD, F_UNIT_UID, F_SERVER_UID, F_HANDLE_ENTITY, F_ENTITY_DATA,
        F_RT_SERVICE, F_RT_MAP, F_RT_LOCAL, F_RT_MAP_ID, F_COUNT };
 enum { M_GET, M_ALIVE, M_SYNC_DEAD, M_FLASH, M_DEAD, M_COUNT };
+
+typedef struct RouteSlot { char name[RT_NAME_CAP]; RTSettings settings; } RouteSlot;
+typedef struct RouteLibrary { uint32_t count, selected; RouteSlot slots[RT_ROUTE_LIMIT]; } RouteLibrary;
+enum { CMD_ROUTE_SELECT=300, CMD_ROUTE_NEW=400, CMD_ROUTE_RENAME };
 
 typedef struct Context {
     const CabbirdCoreServiceV1 *core;
@@ -114,6 +123,8 @@ typedef struct Context {
     MailState mail;
     MailSettings mail_draft, pending_mail;
     MailProcess mail_process;
+    uint64_t mail_report_next_check; /* Game-owned 1 s gate for the Worker report poll. */
+    volatile LONG64 mail_report_next; /* Worker-owned: next report time; 0 = not armed. */
     int mail_edit_pending, mail_draft_error, mail_test_pending;
     DailyStats daily;
     uint64_t daily_revision, daily_saved_revision;
@@ -125,6 +136,14 @@ typedef struct Context {
     SRWLOCK lock;
     Settings settings;
     RTSettings rt_settings, pending_rt_settings;
+    RouteLibrary routes;
+    int route_read_error, route_result;
+    char route_name[RT_NAME_CAP], route_requested_name[RT_NAME_CAP]; /* Render draft and queued Game edit. */
+    char route_path[4096], import_path[4096], import_name[RT_NAME_CAP];
+    RTSettings import_settings;
+    uint64_t import_revision;
+    LONG import_epoch;
+    volatile LONG import_pending; /* 1: Worker reads, 2: Game applies; no IO on Render/Game. */
     RTSettings export_settings;
     volatile LONG export_pending; /* 1: export snapshot, 2: open directory; Worker consumes. */
     int export_result;
@@ -1297,6 +1316,19 @@ static int json_optional_toggle(Context *c,CabbirdGenerationHandleV1 doc,const c
     if(!good || (value!=0 && value!=1))return 0;
     *out=value;return 1;
 }
+/* Optional v1 field: an older file without it keeps the default interval. */
+static int json_optional_minutes(Context *c,CabbirdGenerationHandleV1 doc,const char *key,uint32_t *out) {
+    CabbirdGenerationHandleV1 child={0};
+    CabbirdStatusV1 found=c->json->object_find(c->json->user,doc,sv(key),&child);
+    if(found.code==CABBIRD_STATUS_V1_NOT_FOUND)return 1;
+    if(!OK(found))return 0;
+    double value=0;
+    int good=OK(c->json->number_value(c->json->user,child,&value)) && isfinite(value) &&
+        value>=MAIL_REPORT_MIN_MINUTES && value<=MAIL_REPORT_MAX_MINUTES && floor(value)==value;
+    c->json->release(c->json->user,child);
+    if(good)*out=(uint32_t)value;
+    return good;
+}
 static int restore(Context *c) {
     char buf[4096];size_t n=sizeof(buf);uint32_t version=0;
     CabbirdMutableByteSpanV1 bytes={(uint8_t*)buf,sizeof(buf)};
@@ -1370,12 +1402,14 @@ static int restore_mail(Context *c) {
     if(!OK(c->json->parse(c->json->user,(CabbirdStringViewV1){buf,size},&doc)))return 0;
     int good=json_optional_toggle(c,doc,"enabled",&s.enabled) &&
         json_optional_toggle(c,doc,"notifyOnPause",&s.notify_pause) &&
+        json_optional_toggle(c,doc,"reportEnabled",&s.report_enabled) &&
+        json_optional_minutes(c,doc,"reportMinutes",&s.report_minutes) &&
         mail_json_string(c,doc,"sender",s.sender,sizeof(s.sender)) &&
         mail_json_string(c,doc,"recipient",s.recipient,sizeof(s.recipient)) &&
         mail_json_string(c,doc,"authCipher",cipher,sizeof(cipher)) &&
         mail_cipher(0,cipher,s.code,sizeof(s.code)) && mail_valid(&s,0);
     c->json->release(c->json->user,doc);
-    if(good)c->mail.settings=s;
+    if(good){s.report_minutes=mail_report_minutes(&s);c->mail.settings=s;}
     SecureZeroMemory(&s,sizeof(s));return good;
 }
 static int save_mail_now(Context *c) {
@@ -1383,8 +1417,9 @@ static int save_mail_now(Context *c) {
     AcquireSRWLockShared(&c->lock);s=c->mail.settings;revision=c->mail.revision;ReleaseSRWLockShared(&c->lock);
     char cipher[MAIL_CIPHER_CAP],buf[4096];int n=-1;
     if(mail_valid(&s,0) && mail_cipher(1,s.code,cipher,sizeof(cipher)))
-        n=_snprintf(buf,sizeof(buf),"{\"enabled\":%s,\"notifyOnPause\":%s,\"sender\":\"%s\",\"recipient\":\"%s\",\"authCipher\":\"%s\"}",
-            s.enabled?"true":"false",s.notify_pause?"true":"false",s.sender,s.recipient,cipher);
+        n=_snprintf(buf,sizeof(buf),"{\"enabled\":%s,\"notifyOnPause\":%s,\"reportEnabled\":%s,\"reportMinutes\":%u,\"sender\":\"%s\",\"recipient\":\"%s\",\"authCipher\":\"%s\"}",
+            s.enabled?"true":"false",s.notify_pause?"true":"false",s.report_enabled?"true":"false",
+            mail_report_minutes(&s),s.sender,s.recipient,cipher);
     int good=n>0 && (size_t)n<sizeof(buf) && OK(c->config->write_atomic(c->config->user,sv(MAIL_CONFIG_ID),1,
         (CabbirdByteSpanV1){(const uint8_t*)buf,(size_t)n}));
     AcquireSRWLockExclusive(&c->lock);
@@ -1396,8 +1431,11 @@ static int save_mail_now(Context *c) {
 static void commit_mail_settings(Context *c,int wait) {
     if(!c->mail_edit_pending)return;
     if(wait)AcquireSRWLockExclusive(&c->lock);else if(!TryAcquireSRWLockExclusive(&c->lock))return;
+    int report_changed=c->mail.settings.report_enabled!=c->pending_mail.report_enabled ||
+        mail_report_minutes(&c->mail.settings)!=mail_report_minutes(&c->pending_mail);
     c->mail.settings=c->pending_mail;++c->mail.revision;c->mail.save_error=0;
     c->mail.count=0;c->mail.result=MAIL_IDLE;c->mail_edit_pending=0;
+    if(report_changed)InterlockedExchange64(&c->mail_report_next,0); /* Re-arm without sending at once. */
     if(c->mail_test_pending) {
         MailEvent event={.test=1};mail_enqueue(&c->mail,&event);c->mail_test_pending=0;
     }
@@ -1431,6 +1469,102 @@ static void queue_pause_mail(Context *c,int state,int route_reason,const char *d
     AcquireSRWLockExclusive(&c->lock);int queued=mail_enqueue(&c->mail,&event);ReleaseSRWLockExclusive(&c->lock);
     if(queued)log_detail(c,"pause-mail","queued; continuous actions stopped; no automatic resend");
 }
+typedef struct ReportView {
+    int mode, state, health, waiting, phase, reason, daily_ready;
+    uint32_t point, point_count, interval_ms;
+    uint64_t cycles, finished_ms, today;
+    SYSTEMTIME scanned_at;
+    char detail[256], route_name[RT_NAME_CAP];
+} ReportView;
+/* Worker reads published values only; it never accesses game objects. */
+static void report_view(Context *c,ReportView *v) {
+    memset(v,0,sizeof(*v));
+    AcquireSRWLockShared(&c->lock);
+    v->mode=c->published.mode;v->state=c->published.state;
+    const RTState *r=&c->published.roundtrip;int active=rt_active(r);
+    v->phase=r->phase;v->reason=r->reason;v->cycles=r->cycles;
+    v->point=r->settings.count?r->index+1:0;v->point_count=c->rt_settings.count;
+    v->waiting=(rt_active(r) && (r->player_wait_since || r->scan_wait_since)) || (v->mode && v->state==ST_PLAYER);
+    if(!rt_active(r) && v->mode==2 && (v->state==ST_EMPTY || v->state==ST_NO_NEARBY || v->state==ST_SOURCE_EMPTY))v->phase=RT_WAIT_TARGET;
+    v->finished_ms=c->published.finished_ms;v->scanned_at=c->published.scanned_at;v->interval_ms=c->settings.interval_ms;
+    copy_string(v->detail,sizeof(v->detail),c->published.detail,strlen(c->published.detail));
+    v->daily_ready=c->daily_ready;
+    if(c->daily_ready && c->daily.day==local_day())
+        for(size_t i=0;i<SWEEP_AVAILABLE_COUNT;++i)v->today+=c->daily.kills[i];
+    if(c->routes.count && c->routes.selected<c->routes.count) {
+        const char *name=c->routes.slots[c->routes.selected].name;
+        copy_string(v->route_name,sizeof(v->route_name),name,strlen(name));
+    }
+    ReleaseSRWLockShared(&c->lock);
+    uint64_t now=GetTickCount64();
+    uint64_t beat=(uint64_t)InterlockedCompareExchange64(&c->heartbeat_ms,0,0);
+    uint64_t busy=(uint64_t)InterlockedCompareExchange64(&c->scan_started_ms,0,0);
+    v->health=sweep_health(now,beat,busy,v->finished_ms,v->interval_ms);
+    /* A deliberately stopped/closed panel need not keep scanning. */
+    if(v->health==2 && !v->mode && !active && !busy)v->health=0;
+}
+typedef struct MailStateWord { const char *key, *fallback; } MailStateWord;
+static MailStateWord mail_report_state(const ReportView *v) {
+    if(v->health==1)return (MailStateWord){"mail.report-state-nocall","Paused: no game callback for over 3 seconds - possible freeze"};
+    if(v->waiting)return (MailStateWord){"mail.report-state-paused","Paused: waiting for player or target data"};
+    if(v->health==2)return (MailStateWord){"mail.report-state-stalled","Paused: scan overdue"};
+    if(v->phase==RT_TO_POINT)return (MailStateWord){"mail.report-state-moving","Touring: moving to the next point"};
+    if(v->phase==RT_LOAD_POINT)return (MailStateWord){"mail.report-state-loading","Touring: loading the point"};
+    if(v->phase==RT_STAY_POINT)return (MailStateWord){"mail.report-state-staying","Touring: staying at the point"};
+    if(v->phase==RT_WAIT_TARGET)return (MailStateWord){"mail.report-state-wait","Waiting for a new target refresh"};
+    if(v->state==ST_SPECIAL)return (MailStateWord){"mail.report-state-special","Stopped: special-target protection"};
+    if(v->phase==RT_FAILED && !v->mode)return (MailStateWord){"mail.report-state-failed","Paused: route stopped after an error"};
+    if(!v->mode && (v->state==ST_INCOMPLETE || v->state==ST_BINDING || v->state==ST_PLAYER ||
+       v->state==ST_TIMEOUT || v->state==ST_CAPACITY || v->state==ST_CHANGED || v->state==ST_ERROR || v->state==ST_UNSUPPORTED))
+        return (MailStateWord){"mail.report-state-error","Paused: automatic actions stopped after an error"};
+    if(v->mode==2)return (MailStateWord){"mail.report-state-continuous","Clearing: continuous"};
+    if(v->mode==1)return (MailStateWord){"mail.report-state-once","Clearing: single group"};
+    return (MailStateWord){"mail.report-state-stopped","Stopped: no automatic action"};
+}
+static void report_note(Context *c,const ReportView *v,char *out,size_t cap) {
+    char reason[256]={0};
+    if(v->phase==RT_FAILED && !v->mode && v->reason)route_reason_text(c,v->reason,reason,sizeof(reason));
+    else if(v->state!=ST_IDLE && v->state!=ST_READY && v->state!=ST_EMPTY)
+        sweep_state_text(c,v->state,reason,sizeof(reason));
+    const char *detail=v->state!=ST_IDLE?v->detail:"";
+    _snprintf(out,cap,"%s%s%s",reason[0]?reason:detail[0]?"":"-",reason[0] && detail[0]?" / ":"",detail);
+    if(cap)out[cap-1]=0;
+}
+static void mail_report_body(Context *c,char *body,size_t cap) {
+    ReportView v;report_view(c,&v);
+    char state[192],route[RT_NAME_CAP],point[24],count[24],rounds[32],progress[160],scan[128],today[32],note[640],time[48];
+    MailStateWord word=mail_report_state(&v);text(c,word.key,word.fallback,NULL,0,state,sizeof(state));
+    if(v.route_name[0])copy_string(route,sizeof(route),v.route_name,strlen(v.route_name));
+    else text(c,"mail.report-no-route","No selected route",NULL,0,route,sizeof(route));
+    _snprintf(point,sizeof(point),"%u",v.point);_snprintf(count,sizeof(count),"%u",v.point_count);
+    _snprintf(rounds,sizeof(rounds),"%llu",(unsigned long long)v.cycles);
+    CabbirdStringViewV1 steps[]={sv(point),sv(count),sv(rounds)};
+    text(c,"mail.report-progress","Point {0}/{1} (0 = not started) | completed rounds {2}",steps,3,progress,sizeof(progress));
+    uint64_t now=GetTickCount64();
+    if(v.finished_ms) {
+        SYSTEMTIME *st=&v.scanned_at;
+        _snprintf(scan,sizeof(scan),"%04u-%02u-%02u %02u:%02u:%02u / %llus",st->wYear,st->wMonth,st->wDay,st->wHour,st->wMinute,st->wSecond,
+            (unsigned long long)(now>=v.finished_ms?(now-v.finished_ms)/1000:0));
+    } else text(c,"mail.report-no-scan","No completed scan yet",NULL,0,scan,sizeof(scan));
+    if(v.daily_ready)_snprintf(today,sizeof(today),"%llu",(unsigned long long)v.today);
+    else text(c,"mail.report-no-stats","Unavailable",NULL,0,today,sizeof(today));
+    report_note(c,&v,note,sizeof(note));
+    SYSTEMTIME st;GetLocalTime(&st);
+    _snprintf(time,sizeof(time),"%04u-%02u-%02u %02u:%02u:%02u",st.wYear,st.wMonth,st.wDay,st.wHour,st.wMinute,st.wSecond);
+    CabbirdStringViewV1 args[]={sv(time),sv(state),sv(route),sv(progress),sv(scan),sv(today),sv(note)};
+    text(c,"mail.report-body","Sent at: {0}\nState: {1}\nRoute: {2}\nProgress: {3}\nLast scan ended / age: {4}\nToday confirmed kills: {5}\nReason / details: {6}\nThis is an in-process report, not proof of healthy clearing. Reports stop when the game exits or the process freezes completely.",args,7,body,cap);
+}
+/* Advance before enqueue, even when full. Never catch up missed intervals or retry a failed one. */
+static void mail_report_work(Context *c) {
+    uint64_t next;int due,queued=0;
+    AcquireSRWLockExclusive(&c->lock);
+    next=(uint64_t)InterlockedCompareExchange64(&c->mail_report_next,0,0);
+    due=mail_report_tick(&next,c->mail.settings.report_enabled,mail_report_minutes(&c->mail.settings),GetTickCount64());
+    InterlockedExchange64(&c->mail_report_next,(LONG64)next);
+    if(due) {MailEvent event={.report=1};queued=mail_enqueue(&c->mail,&event);}
+    ReleaseSRWLockExclusive(&c->lock);
+    if(due)log_detail(c,"report-mail",queued?"queued; one report per interval, no automatic retry":"queue full; this interval is skipped");
+}
 static void mail_result(Context *c,int result) {
     AcquireSRWLockExclusive(&c->lock);c->mail.result=result;c->mail.active=result==MAIL_SENDING;
     if(result==MAIL_SENT)++c->mail.sent;
@@ -1455,11 +1589,12 @@ static void mail_work(Context *c) {
     event=c->mail.queue[0];--c->mail.count;
     memmove(c->mail.queue,c->mail.queue+1,c->mail.count*sizeof(c->mail.queue[0]));
     ReleaseSRWLockExclusive(&c->lock);
-    if((!event.test && !(event.pause?s.notify_pause:s.enabled)) || !mail_valid(&s,1)){mail_result(c,MAIL_INVALID);goto done;}
+    if((!event.test && !(event.pause?s.notify_pause:event.report?s.report_enabled:s.enabled)) || !mail_valid(&s,1)){mail_result(c,MAIL_INVALID);goto done;}
     char subject[256],body[2048],kind[192]={0},payload[8192];
-    text(c,event.test?"mail.test-subject":event.pause?"mail.pause-subject":"mail.subject",
-        event.test?"Butterfly Sweep: test email":event.pause?"Butterfly Sweep: continuous clearing stopped unexpectedly":"Butterfly Sweep: special target found",NULL,0,subject,sizeof(subject));
+    text(c,event.test?"mail.test-subject":event.pause?"mail.pause-subject":event.report?"mail.report-subject":"mail.subject",
+        event.test?"Butterfly Sweep: test email":event.pause?"Butterfly Sweep: continuous clearing stopped unexpectedly":event.report?"Butterfly Sweep: scheduled running report":"Butterfly Sweep: special target found",NULL,0,subject,sizeof(subject));
     if(event.test)text(c,"mail.test-body","This is a test email from Butterfly Sweep. QQ SMTP settings are working.",NULL,0,body,sizeof(body));
+    else if(event.report)mail_report_body(c,body,sizeof(body));
     else if(event.pause) {
         char reason[256],map[24],point[24],time[48];
         if(event.route_reason)route_reason_text(c,event.route_reason,reason,sizeof(reason));
@@ -1558,50 +1693,90 @@ static int json_point(Context *c,CabbirdGenerationHandleV1 doc,const char *const
     for(size_t i=0;i<3;++i)if(!json_number(c,doc,keys[i+1],&p->position[i]))good=0;
     p->map=(int32_t)map;return good && rt_valid_point(p);
 }
+static int json_route(Context *c,CabbirdGenerationHandleV1 doc,RTSettings *s) {
+    *s=(RTSettings){0};
+    int good=json_integer(c,doc,"staySeconds",1,86400,&s->stay_s) && json_integer(c,doc,"loadSeconds",1,120,&s->load_s);
+    CabbirdGenerationHandleV1 list={0};
+    if(!OK(c->json->object_find(c->json->user,doc,sv("points"),&list)))return 0;
+    size_t count=0;
+    if(!OK(c->json->array_size(c->json->user,list,&count)) || count>RT_POINT_LIMIT)good=0;
+    else for(size_t i=0;good && i<count;++i) {
+        CabbirdGenerationHandleV1 item={0};static const char *const keys[]={"mapId","x","y","z"};
+        if(!OK(c->json->array_item(c->json->user,list,i,&item))){good=0;break;}
+        good=json_point(c,item,keys,&s->points[i]);c->json->release(c->json->user,item);++s->count;
+    }
+    c->json->release(c->json->user,list);return good && rt_valid_settings(s);
+}
+static int route_name_valid(const char *name) {
+    size_t n=strlen(name);int visible=0;
+    if(!n || n>=RT_NAME_CAP || !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,name,(int)n,NULL,0))return 0;
+    for(size_t i=0;i<n;++i){unsigned char ch=(unsigned char)name[i];if(ch<32 || ch==127)return 0;if(ch!=' ')visible=1;}
+    return visible;
+}
+static int route_name_taken(const RouteLibrary *library,const char *name,uint32_t except) {
+    for(uint32_t i=0;i<library->count;++i)if(i!=except && !strcmp(library->slots[i].name,name))return 1;
+    return 0;
+}
+static void route_unique_name(const RouteLibrary *library,const char *base,char out[RT_NAME_CAP]) {
+    char prefix[RT_NAME_CAP];copy_string(prefix,sizeof(prefix)-12,base,strlen(base));
+    copy_string(out,RT_NAME_CAP,base,strlen(base));
+    for(unsigned suffix=2;route_name_taken(library,out,UINT32_MAX);++suffix)
+        _snprintf(out,RT_NAME_CAP,"%s (%u)",prefix,suffix);
+}
 static int restore_roundtrip(Context *c) {
-    char buf[8192];size_t n=sizeof(buf);uint32_t version=0;
-    CabbirdMutableByteSpanV1 bytes={(uint8_t*)buf,sizeof(buf)};
+    char *buf=(char*)HeapAlloc(GetProcessHeap(),0,RT_LIBRARY_BYTES);if(!buf)return 0;
+    size_t n=RT_LIBRARY_BYTES;uint32_t version=0;int good=0,legacy=0;
+    CabbirdGenerationHandleV1 doc={0},list={0};
+    CabbirdMutableByteSpanV1 bytes={(uint8_t*)buf,RT_LIBRARY_BYTES};
     CabbirdStatusV1 r=c->config->read(c->config->user,sv(RT_CONFIG_ID),&version,bytes,&n);
-    int legacy=r.code==CABBIRD_STATUS_V1_NOT_FOUND;
+    legacy=r.code==CABBIRD_STATUS_V1_NOT_FOUND;
     if(legacy) {
-        /* Host ReadConfig requires a live schema even for a read-only migration source. */
         static const char legacy_schema[]="{\"type\":\"object\"}";
         CabbirdGenerationHandleV1 handle={0};
-        CabbirdByteSpanV1 schema={(const uint8_t*)legacy_schema,sizeof(legacy_schema)-1};
-        if(!OK(c->config->register_schema(c->config->user,sv(RT_LEGACY_CONFIG_ID),1,schema,&handle)))return 0;
-        n=sizeof(buf);r=c->config->read(c->config->user,sv(RT_LEGACY_CONFIG_ID),&version,bytes,&n);
-        if(!OK(c->config->unregister_schema(c->config->user,handle)))return 0;
-        if(r.code==CABBIRD_STATUS_V1_NOT_FOUND){c->rt_settings_revision=1;return 1;}
+        if(!OK(c->config->register_schema(c->config->user,sv(RT_LEGACY_CONFIG_ID),1,
+            (CabbirdByteSpanV1){(const uint8_t*)legacy_schema,sizeof(legacy_schema)-1},&handle)))goto done;
+        n=RT_LIBRARY_BYTES;r=c->config->read(c->config->user,sv(RT_LEGACY_CONFIG_ID),&version,bytes,&n);
+        if(!OK(c->config->unregister_schema(c->config->user,handle)))goto done;
+        if(r.code==CABBIRD_STATUS_V1_NOT_FOUND){c->rt_settings_revision=1;good=1;goto done;}
     }
-    if(!OK(r) || version!=1 || n>sizeof(buf))return 0;
-    CabbirdGenerationHandleV1 doc={0};
-    if(!OK(c->json->parse(c->json->user,(CabbirdStringViewV1){buf,n},&doc)))return 0;
-    RTSettings s={.stay_s=60,.load_s=3};int good=1;
+    if(!OK(r) || version!=1 || n>RT_LIBRARY_BYTES || !OK(c->json->parse(c->json->user,(CabbirdStringViewV1){buf,n},&doc)))goto done;
+    RTSettings s={.stay_s=60,.load_s=3};
     if(legacy) {
         static const char *const keys[2][4]={{"aMap","aX","aY","aZ"},{"bMap","bX","bY","bZ"}};
         for(size_t i=0;i<2;++i){RTPoint p={0};if(json_point(c,doc,keys[i],&p))s.points[s.count++]=p;}
         uint32_t load=0;if(json_integer(c,doc,"loadSeconds",1,120,&load))s.load_s=load;
-        /* Old interval/dwell times never define the new per-station stay. */
-    } else {
-        good=json_integer(c,doc,"staySeconds",1,86400,&s.stay_s) && json_integer(c,doc,"loadSeconds",1,120,&s.load_s);
-        CabbirdGenerationHandleV1 list={0};
-        if(OK(c->json->object_find(c->json->user,doc,sv("points"),&list))) {
-            size_t count=0;
-            if(!OK(c->json->array_size(c->json->user,list,&count)) || count>RT_POINT_LIMIT)good=0;
-            else for(size_t i=0;i<count;++i) {
-                CabbirdGenerationHandleV1 item={0};
-                static const char *const keys[]={"mapId","x","y","z"};
-                if(!OK(c->json->array_item(c->json->user,list,i,&item))){good=0;break;}
-                if(!json_point(c,item,keys,&s.points[i]))good=0;
-                c->json->release(c->json->user,item);
-                ++s.count;
-            }
-            c->json->release(c->json->user,list);
-        } else good=0;
+    } else if(!json_route(c,doc,&s))goto done;
+    RouteLibrary library={0};
+    r=c->json->object_find(c->json->user,doc,sv("routes"),&list);
+    if(OK(r)) {
+        size_t count=0;uint32_t library_version=0;
+        if(!json_integer(c,doc,"routeLibraryVersion",1,1,&library_version) ||
+           !json_integer(c,doc,"selectedRoute",0,RT_ROUTE_LIMIT-1,&library.selected) ||
+           !OK(c->json->array_size(c->json->user,list,&count)) || !count || count>RT_ROUTE_LIMIT || library.selected>=count)goto done;
+        for(size_t i=0;i<count;++i) {
+            CabbirdGenerationHandleV1 item={0},data={0};RouteSlot *slot=&library.slots[i];
+            int valid=OK(c->json->array_item(c->json->user,list,i,&item));
+            if(valid)valid=mail_json_string(c,item,"name",slot->name,sizeof(slot->name)) && route_name_valid(slot->name) &&
+                !route_name_taken(&library,slot->name,UINT32_MAX) && OK(c->json->object_find(c->json->user,item,sv("data"),&data));
+            if(valid)valid=json_route(c,data,&slot->settings);
+            if(data.id)c->json->release(c->json->user,data);
+            if(item.id)c->json->release(c->json->user,item);
+            if(!valid)goto done;
+            ++library.count;
+        }
+        /* Keep the old top-level active route authoritative for older installations. */
+        library.slots[library.selected].settings=s;
+    } else if(r.code!=CABBIRD_STATUS_V1_NOT_FOUND)goto done;
+    c->rt_settings=s;c->routes=library;if(legacy)c->rt_settings_revision=1;good=1;
+done:
+    if(list.id)c->json->release(c->json->user,list);
+    if(doc.id)c->json->release(c->json->user,doc);
+    HeapFree(GetProcessHeap(),0,buf);
+    if(good && !c->routes.count) {
+        c->routes.count=1;c->routes.slots[0].settings=c->rt_settings;
+        text(c,"route.original","Original route",NULL,0,c->routes.slots[0].name,RT_NAME_CAP);
     }
-    c->json->release(c->json->user,doc);
-    if(!good || !rt_valid_settings(&s))return 0;
-    c->rt_settings=s;if(legacy)c->rt_settings_revision=1;return 1;
+    return good;
 }
 /* Shared with export: preserve the binary64 values and the user's point order. */
 static size_t route_json(const RTSettings *s,char *buf,size_t cap) {
@@ -1622,14 +1797,119 @@ static size_t route_json(const RTSettings *s,char *buf,size_t cap) {
 failed:
     _free_locale(locale);return 0;
 }
+static size_t route_library_json(const RouteLibrary *library,const RTSettings *active,char *buf,size_t cap) {
+    if(!library->count || library->count>RT_ROUTE_LIMIT || library->selected>=library->count)return 0;
+    size_t used=route_json(active,buf,cap);if(!used)return 0;
+    --used;
+    int n=_snprintf(buf+used,cap-used,",\"routeLibraryVersion\":1,\"selectedRoute\":%u,\"routes\":[",library->selected);
+    if(n<0 || (size_t)n>=cap-used)return 0;
+    used+=(size_t)n;
+    for(uint32_t i=0;i<library->count;++i) {
+        const RouteSlot *slot=&library->slots[i];char name[RT_NAME_CAP*2],data[8192];size_t k=0;
+        if(!route_name_valid(slot->name))return 0;
+        for(size_t j=0;slot->name[j];++j){char ch=slot->name[j];if(ch=='"' || ch=='\\')name[k++]='\\';name[k++]=ch;}
+        name[k]=0;
+        if(!route_json(i==library->selected?active:&slot->settings,data,sizeof(data)))return 0;
+        n=_snprintf(buf+used,cap-used,"%s{\"name\":\"%s\",\"data\":%s}",i?",":"",name,data);
+        if(n<0 || (size_t)n>=cap-used)return 0;
+        used+=(size_t)n;
+    }
+    if(used+3>=cap)return 0;
+    memcpy(buf+used,"]}",3);return used+2;
+}
 static int save_roundtrip_now(Context *c) {
-    RTSettings s;uint64_t revision;
-    AcquireSRWLockShared(&c->lock);s=c->rt_settings;revision=c->rt_settings_revision;ReleaseSRWLockShared(&c->lock);
-    char buf[8192];size_t used=route_json(&s,buf,sizeof(buf));
-    int good=used && OK(c->config->write_atomic(c->config->user,sv(RT_CONFIG_ID),1,(CabbirdByteSpanV1){(const uint8_t*)buf,used}));
+    RTSettings s;RouteLibrary library;uint64_t revision;
+    AcquireSRWLockShared(&c->lock);s=c->rt_settings;library=c->routes;revision=c->rt_settings_revision;ReleaseSRWLockShared(&c->lock);
+    char *buf=(char*)HeapAlloc(GetProcessHeap(),0,RT_LIBRARY_BYTES);
+    size_t used=buf?route_library_json(&library,&s,buf,RT_LIBRARY_BYTES):0;
+    int good=!c->route_read_error && used && OK(c->config->write_atomic(c->config->user,sv(RT_CONFIG_ID),1,(CabbirdByteSpanV1){(const uint8_t*)buf,used}));
+    if(buf)HeapFree(GetProcessHeap(),0,buf);
     AcquireSRWLockExclusive(&c->lock);if(good)c->rt_saved_revision=revision;else c->save_error=1;ReleaseSRWLockExclusive(&c->lock);
-    if(!good)log_detail(c,"route-settings","write_atomic failed");
+    if(!good)log_detail(c,"route-settings","write_atomic failed; complete route library retained in memory");
     return good;
+}
+/* Worker reads only the user's file; parsing never changes saved state. */
+static void import_route_now(Context *c) {
+    if(InterlockedCompareExchange(&c->import_pending,0,0)!=1)return;
+    char path[4096];AcquireSRWLockShared(&c->lock);memcpy(path,c->import_path,sizeof(path));ReleaseSRWLockShared(&c->lock);
+    size_t length=strlen(path);char *begin=path;
+    if(length>=2 && path[0]=='"' && path[length-1]=='"'){path[--length]=0;++begin;}
+    wchar_t wide[4096];int result=-1;HANDLE file=INVALID_HANDLE_VALUE;char *buf=NULL;
+    CabbirdGenerationHandleV1 doc={0},data={0};RTSettings settings={0};
+    if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,begin,-1,wide,(int)COUNT_OF(wide)))goto done;
+    /* Absolute local paths only: no devices, relative paths or network reads on the game worker. */
+    if(!(((wide[0]>=L'A' && wide[0]<=L'Z') || (wide[0]>=L'a' && wide[0]<=L'z')) && wide[1]==L':' && (wide[2]==L'\\' || wide[2]==L'/')))goto done;
+    file=CreateFileW(wide,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
+    if(file==INVALID_HANDLE_VALUE || GetFileType(file)!=FILE_TYPE_DISK)goto done;
+    LARGE_INTEGER size={0};DWORD read=0;
+    if(!GetFileSizeEx(file,&size) || size.QuadPart<=0 || size.QuadPart>RT_IMPORT_BYTES)goto done;
+    buf=(char*)HeapAlloc(GetProcessHeap(),0,(size_t)size.QuadPart+1);if(!buf)goto done;
+    if(!ReadFile(file,buf,(DWORD)size.QuadPart,&read,NULL) || read!=(DWORD)size.QuadPart)goto done;
+    buf[read]=0;size_t offset=read>=3 && !memcmp(buf,"\xef\xbb\xbf",3)?3:0;
+    result=-2;
+    if(!OK(c->json->parse(c->json->user,(CabbirdStringViewV1){buf+offset,read-offset},&doc)))goto done;
+    CabbirdStatusV1 found=c->json->object_find(c->json->user,doc,sv("data"),&data);
+    if(OK(found)){uint32_t version=0;if(!json_integer(c,doc,"schemaVersion",1,1,&version))goto done;}
+    else if(found.code!=CABBIRD_STATUS_V1_NOT_FOUND)goto done;
+    if(!json_route(c,data.id?data:doc,&settings) || !rt_valid_points(&settings,settings.points[0].map))goto done;
+    result=1;
+done:
+    if(data.id)c->json->release(c->json->user,data);
+    if(doc.id)c->json->release(c->json->user,doc);
+    if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);
+    if(buf)HeapFree(GetProcessHeap(),0,buf);
+    AcquireSRWLockExclusive(&c->lock);
+    if(result==1) {
+        c->import_settings=settings;
+        if(!c->import_name[0]) {
+            const char *base=begin;
+            for(const char *p=begin;*p;++p)if(*p=='/' || *p=='\\')base=p+1;
+            copy_string(c->import_name,RT_NAME_CAP,base,strlen(base));
+            char *dot=strrchr(c->import_name,'.');if(dot)*dot=0;
+        }
+        if(!route_name_valid(c->import_name)){result=-5;c->route_result=result;InterlockedExchange(&c->import_pending,0);}
+        else InterlockedExchange(&c->import_pending,2);
+    } else {c->route_result=result;InterlockedExchange(&c->import_pending,0);}
+    ReleaseSRWLockExclusive(&c->lock);
+    log_detail(c,"route-import",result==1?"validated; awaiting stopped Game state":"file rejected; existing routes unchanged");
+}
+/* Game owns route selection and resets; Render and Worker only queue plain values. */
+static void apply_route_command(Context *c,int cmd,LONG epoch) {
+    int importing=InterlockedCompareExchange(&c->import_pending,0,0)==2;
+    int selecting=cmd>=CMD_ROUTE_SELECT && cmd<CMD_ROUTE_SELECT+(int)RT_ROUTE_LIMIT;
+    int creating=cmd==CMD_ROUTE_NEW,renaming=cmd==CMD_ROUTE_RENAME;
+    if(!importing && !selecting && !creating && !renaming)return;
+    AcquireSRWLockExclusive(&c->lock);
+    int good=!c->route_read_error && !c->mode && !rt_active(&c->roundtrip) && !action_cancelled(c,epoch) &&
+        c->routes.count && c->routes.selected<c->routes.count;
+    if(importing)good=good && (cmd==CMD_NONE || cmd==CMD_STOP) && c->import_epoch==epoch && c->import_revision==c->rt_settings_revision;
+    else good=good && !InterlockedCompareExchange(&c->import_pending,0,0);
+    char name[RT_NAME_CAP];copy_string(name,sizeof(name),importing?c->import_name:c->route_requested_name,
+        strlen(importing?c->import_name:c->route_requested_name));
+    if(good && (creating || importing) && c->routes.count==RT_ROUTE_LIMIT){c->route_result=-3;good=0;}
+    if(good && renaming && (!route_name_valid(name) || route_name_taken(&c->routes,name,c->routes.selected))){c->route_result=-5;good=0;}
+    if(good && selecting && (uint32_t)(cmd-CMD_ROUTE_SELECT)>=c->routes.count)good=0;
+    if(good) {
+        c->routes.slots[c->routes.selected].settings=c->rt_settings;
+        if(creating || importing) {
+            uint32_t next=c->routes.count;
+            if(!name[0])_snprintf(name,sizeof(name),"Route %u",next+1);
+            if(!route_name_valid(name)){c->route_result=-5;good=0;}
+            else {
+                route_unique_name(&c->routes,name,c->routes.slots[next].name);
+                c->routes.slots[next].settings=importing?c->import_settings:(RTSettings){.stay_s=60,.load_s=3};
+                ++c->routes.count;c->routes.selected=next;c->route_result=importing?1:2;
+            }
+        } else if(selecting){c->routes.selected=(uint32_t)(cmd-CMD_ROUTE_SELECT);c->route_result=0;}
+        else {copy_string(c->routes.slots[c->routes.selected].name,RT_NAME_CAP,name,strlen(name));c->route_result=3;}
+        if(good){c->rt_settings=c->routes.slots[c->routes.selected].settings;++c->rt_settings_revision;c->save_error=0;}
+    } else if(!c->route_result)c->route_result=-4;
+    if(importing)InterlockedExchange(&c->import_pending,0);
+    ReleaseSRWLockExclusive(&c->lock);
+    if(good) {
+        c->pending_start=CMD_NONE;c->roundtrip=(RTState){0};memset(c->rt_history,0,sizeof(c->rt_history));
+        c->rt_comparison=(RTCompare){0};c->rt_comparison_ready=0;publish(c);
+    }
 }
 static size_t route_csv(const RTSettings *s,char *buf,size_t cap) {
     if(!rt_valid_settings(s))return 0;
@@ -1741,9 +2021,10 @@ static void CABBIRD_CALL save_task(void *raw,CabbirdGenerationHandleV1 unused) {
     if(c->settings_revision!=c->saved_revision)save_now(c);
     if(c->rt_settings_revision!=c->rt_saved_revision)save_roundtrip_now(c);
     save_daily_now(c);
+    import_route_now(c);
     export_route_now(c);
     if(c->mail.revision!=c->mail.saved_revision && !c->mail.save_error)save_mail_now(c);
-    mail_work(c);
+    mail_report_work(c);mail_work(c);
     InterlockedExchange(&c->save_pending,0);
 }
 static void request(Context *c,int cmd) {
@@ -1799,16 +2080,20 @@ static void CABBIRD_CALL update(void *raw,double delta) {
     InterlockedExchange64(&c->heartbeat_ms,(LONG64)GetTickCount64());InterlockedIncrement64(&c->game_ticks);
     if(!InterlockedCompareExchange(&c->started,0,0))return;
     refresh_daily(c,local_day());
-    Settings s;RTSettings rs;int dirty;
+    Settings s;RTSettings rs;int dirty;uint64_t report_now=GetTickCount64();
     AcquireSRWLockShared(&c->lock);s=c->settings;rs=c->rt_settings;
+    int report_poll=c->mail.settings.report_enabled && report_now>=c->mail_report_next_check;
     dirty=((c->saved_revision!=c->settings_revision || c->rt_saved_revision!=c->rt_settings_revision) && !c->save_error) ||
         (c->daily_ready && c->daily_revision!=c->daily_saved_revision && c->daily_error!=2) ||
-        (c->mail.revision!=c->mail.saved_revision && !c->mail.save_error) || c->mail.count || c->mail.active;
+        (c->mail.revision!=c->mail.saved_revision && !c->mail.save_error) || c->mail.count || c->mail.active || report_poll;
     ReleaseSRWLockShared(&c->lock);
-    if((dirty || InterlockedCompareExchange(&c->export_pending,0,0)) && InterlockedCompareExchange(&c->save_pending,1,0)==0) {
+    if(report_poll)c->mail_report_next_check=report_now+1000;
+    if((dirty || InterlockedCompareExchange(&c->export_pending,0,0) || InterlockedCompareExchange(&c->import_pending,0,0)==1) && InterlockedCompareExchange(&c->save_pending,1,0)==0) {
         if(!OK(c->scheduler->schedule(c->scheduler->user,100,save_task,c,&c->save_task)))InterlockedExchange(&c->save_pending,0);
     }
     int cmd=(int)InterlockedExchange(&c->command,CMD_NONE);
+    if(InterlockedCompareExchange(&c->import_pending,0,0) &&
+       (cmd==CMD_ONCE || cmd==CMD_CONTINUOUS || cmd==CMD_TOGGLE || cmd==CMD_RT_ONCE || cmd==CMD_RT_LOOP))cmd=CMD_STOP;
     if(cmd!=CMD_NONE)c->pending_start=CMD_NONE;
     if(cmd==CMD_TOGGLE) {
         if(c->mode || rt_active(&c->roundtrip))cmd=CMD_STOP;
@@ -1828,6 +2113,11 @@ static void CABBIRD_CALL update(void *raw,double delta) {
         if(c->mode || rt_active(&c->roundtrip)){roundtrip_stop(c,RT_REASON_STOP);c->game.state=ST_IDLE;publish(c);}
         if(cmd>=CMD_RT_ADD)cmd=CMD_NONE;
     }
+    LONG route_epoch=InterlockedCompareExchange(&c->stop_epoch,0,0);
+    apply_route_command(c,cmd,route_epoch);
+    if(cmd>=CMD_ROUTE_SELECT)cmd=CMD_NONE;
+    if(c->route_read_error && cmd>=CMD_RT_ADD)cmd=CMD_NONE;
+    AcquireSRWLockShared(&c->lock);rs=c->rt_settings;ReleaseSRWLockShared(&c->lock);
     ULONGLONG now=GetTickCount64();
     if(cmd==CMD_CONTINUOUS && ws.open && !rt_active(&c->roundtrip))c->mode=2;
     Work w={0};w.c=c;w.settings=s;w.trip_settings=rs;w.command=cmd;w.stop_epoch=InterlockedCompareExchange(&c->stop_epoch,0,0);w.player.struct_size=sizeof(w.player);
@@ -1875,6 +2165,7 @@ static void CABBIRD_CALL update(void *raw,double delta) {
     CabbirdStatusV1 result=c->runtime->with_runtime(c->runtime->user,game_work,&w);
     QueryPerformanceCounter(&end);double ms=(double)(end.QuadPart-begin.QuadPart)*1000.0/(double)c->timer_frequency.QuadPart;
     c->game.scan_ms=ms;c->game.managed_calls=c->managed_calls;c->game.finished_ms=GetTickCount64();++c->game.scans;
+    GetLocalTime(&c->game.scanned_at);
     InterlockedExchange64(&c->completed_ms,(LONG64)c->game.finished_ms);InterlockedExchange64(&c->scan_started_ms,0);
     ++c->profile_samples;c->profile_total_ms+=ms;if(ms>c->profile_max_ms)c->profile_max_ms=ms;
     c->game.average_ms=c->profile_total_ms/(double)c->profile_samples;c->game.max_ms=c->profile_max_ms;
@@ -2009,10 +2300,78 @@ static void draw_route_points(Context *c,const RTSettings *s,int record) {
         if(i+1<s->count && c->ui->separator)c->ui->separator(c->ui->user);
     }
 }
+static void queue_route_edit(Context *c,int cmd) {
+    if(!TryAcquireSRWLockExclusive(&c->lock))return;
+    copy_string(c->route_requested_name,RT_NAME_CAP,c->route_name,strlen(c->route_name));
+    c->route_result=0;ReleaseSRWLockExclusive(&c->lock);request(c,cmd);
+}
+static int draw_route_library(Context *c,const Model *m) {
+    RouteLibrary library;int result,read_error,save_error;
+    if(!TryAcquireSRWLockShared(&c->lock))return 1;
+    library=c->routes;result=c->route_result;read_error=c->route_read_error;save_error=c->save_error;
+    ReleaseSRWLockShared(&c->lock);
+    if(read_error){draw_text(c,"route.library-read-error","Route library could not be read; original file preserved. Restore a valid backup before editing");return 1;}
+    LONG pending=InterlockedCompareExchange(&c->import_pending,0,0);
+    int idle=!m->mode && !rt_active(&m->roundtrip) && !pending && !c->rt_settings_pending &&
+        InterlockedCompareExchange(&c->command,0,0)==CMD_NONE;
+    char label[512],line[512],number[24],total[24];
+    _snprintf(number,sizeof(number),"%u",library.selected+1);_snprintf(total,sizeof(total),"%u",library.count);
+    CabbirdStringViewV1 args[]={sv(library.slots[library.selected].name),sv(number),sv(total)};
+    text(c,"route.current","Current route: {0} ({1}/{2})",args,3,line,sizeof(line));ui_text(c,line);
+    int list_open=!c->ui->begin_menu || c->ui->begin_menu(c->ui->user,sv(line),1);
+    if(list_open) {
+        for(uint32_t i=0;i<library.count;++i) {
+            _snprintf(number,sizeof(number),"%u",i+1);
+            CabbirdStringViewV1 row[]={sv(number),sv(library.slots[i].name)};
+            text(c,"route.choose","Use route {0}: {1}",row,2,line,sizeof(line));
+            _snprintf(label,sizeof(label),"%.*s##route-lib-%u",(int)sizeof(label)-32,line,i);
+            int chosen=c->ui->struct_size>=offsetof(CabbirdUiServiceV1,button_selected)+sizeof(c->ui->button_selected) && c->ui->button_selected?
+                c->ui->button_selected(c->ui->user,sv(label),0,0,i==library.selected,idle && i!=library.selected):
+                c->ui->button_enabled(c->ui->user,sv(label),0,0,idle && i!=library.selected);
+            if(chosen){queue_route_edit(c,CMD_ROUTE_SELECT+(int)i);idle=0;}
+        }
+        if(c->ui->begin_menu && c->ui->end_menu)c->ui->end_menu(c->ui->user);
+    }
+    if(c->ui->input_text) {
+        text(c,"route.name","Route name (optional)",NULL,0,label,sizeof(label));set_item_width(c,280);
+        c->ui->input_text(c->ui->user,sv(label),c->route_name,sizeof(c->route_name),0);
+        if(button(c,"route.new","New route",idle && library.count<RT_ROUTE_LIMIT)){queue_route_edit(c,CMD_ROUTE_NEW);idle=0;}
+        c->ui->same_line(c->ui->user,0,-1);
+        if(button(c,"route.rename","Rename current route",idle && route_name_valid(c->route_name))){queue_route_edit(c,CMD_ROUTE_RENAME);idle=0;}
+        text(c,"route.import-path","Route JSON file path",NULL,0,label,sizeof(label));set_item_width(c,360);
+        c->ui->input_text(c->ui->user,sv(label),c->route_path,sizeof(c->route_path),0);
+        if(button(c,"route.import","Import route",idle && c->route_path[0] && library.count<RT_ROUTE_LIMIT)) {
+            if(TryAcquireSRWLockExclusive(&c->lock)) {
+                copy_string(c->import_path,sizeof(c->import_path),c->route_path,strlen(c->route_path));
+                copy_string(c->import_name,sizeof(c->import_name),c->route_name,strlen(c->route_name));
+                c->import_revision=c->rt_settings_revision;c->route_result=0;
+                request(c,CMD_STOP);c->import_epoch=InterlockedCompareExchange(&c->stop_epoch,0,0);
+                InterlockedExchange(&c->import_pending,1);ReleaseSRWLockExclusive(&c->lock);idle=0;pending=1;
+            }
+        }
+        draw_text(c,"route.library-hint","Paste the full JSON path; import adds a separate route. Leave name blank to use the filename. Up to 32 routes");
+    }
+    if(!idle && !pending && (m->mode || rt_active(&m->roundtrip)))draw_text(c,"route.library-stop","Stop clearing and touring before switching or importing routes");
+    if(pending)draw_text(c,"route.importing","Reading and validating route; automatic actions remain stopped");
+    else if(result==1)draw_text(c,"route.imported","Route imported; original routes kept. Start manually after checking the selected route");
+    else if(result==2)draw_text(c,"route.created","New route created; record points on this route");
+    else if(result==3)draw_text(c,"route.renamed","Route renamed");
+    else if(result==-1)draw_text(c,"route.import-file-error","Could not read the file: use a full local path to a JSON file of at most 64 KiB");
+    else if(result==-2)draw_text(c,"route.import-data-error","Invalid route: schema version 1, valid times and 2-32 distinct points on one map are required");
+    else if(result==-3)draw_text(c,"route.library-full","Route library is full (32 routes); original routes kept");
+    else if(result==-4)draw_text(c,"route.library-busy","Route operation cancelled because the running state or settings changed; retry while stopped");
+    else if(result==-5)draw_text(c,"route.name-error","Use a unique, nonempty single-line name of at most 95 UTF-8 bytes");
+    if(save_error && button(c,"route.retry-save","Retry saving routes",idle)) {
+        if(TryAcquireSRWLockExclusive(&c->lock)){c->save_error=0;++c->rt_settings_revision;ReleaseSRWLockExclusive(&c->lock);}
+    }
+    if(c->ui->separator)c->ui->separator(c->ui->user);
+    return pending || InterlockedCompareExchange(&c->command,0,0)>=CMD_ROUTE_SELECT;
+}
 static void draw_roundtrip(Context *c,RTSettings s,const Model *m,int health) {
     char label[256],line[512],count[24],map[24];int active=rt_active(&m->roundtrip),edited=0;
     /* Active and failed states are already shown once above the tabs. */
     if(m->roundtrip.phase==RT_IDLE || m->roundtrip.phase==RT_DONE)draw_route_status(c,&s,m);
+    if(draw_route_library(c,m))return;
     _snprintf(count,sizeof(count),"%u",s.count);_snprintf(map,sizeof(map),"%d",m->map_id);
     CabbirdStringViewV1 info[]={sv(count),sv(map)};
     text(c,"route.overview","Points {0}/32 | current map {1}",info,2,line,sizeof(line));ui_text(c,line);
@@ -2224,6 +2583,25 @@ static void draw_mail_settings(Context *c) {
     text(c,"mail.pause-enable","Email on abnormal continuous stop",NULL,0,label,sizeof(label));
     c->ui->checkbox(c->ui->user,sv(label),&c->mail_draft.notify_pause);
     draw_text(c,"mail.pause-help","Independent switch; save to apply. Manual stops, normal waits and special-target protection do not send this notice");
+    int report_enabled=c->mail_draft.report_enabled;
+    uint32_t report_minutes=mail_report_minutes(&c->mail_draft);
+    text(c,"mail.report-enable","Send scheduled running reports",NULL,0,label,sizeof(label));
+    int report_edited=c->ui->checkbox(c->ui->user,sv(label),&report_enabled);
+    text(c,"mail.report-minutes","Report interval (minutes)",NULL,0,label,sizeof(label));set_item_width(c,180);
+    report_edited|=c->ui->input_uint32(c->ui->user,sv(label),&report_minutes,5,30);
+    if(report_edited) {
+        report_minutes=report_minutes<MAIL_REPORT_MIN_MINUTES?MAIL_REPORT_MIN_MINUTES:
+            report_minutes>MAIL_REPORT_MAX_MINUTES?MAIL_REPORT_MAX_MINUTES:report_minutes;
+        c->mail_draft.report_enabled=report_enabled;c->mail_draft.report_minutes=report_minutes;
+        /* Only these controls autosave; unfinished address/code edits remain a draft. */
+        MailSettings s;AcquireSRWLockShared(&c->lock);s=c->mail.settings;ReleaseSRWLockShared(&c->lock);
+        s.report_enabled=report_enabled;s.report_minutes=report_minutes;
+        c->mail_draft_error=!mail_valid(&s,0);
+        if(!c->mail_draft_error) {c->pending_mail=s;c->mail_edit_pending=1;commit_mail_settings(c,0);}
+        SecureZeroMemory(&s,sizeof(s));
+    }
+    draw_text(c,"mail.report-help","Independent switch; interval 5-1440 minutes, default 30. Both save automatically using the saved mailbox; the first report waits a full interval. Failures wait until the next interval");
+    draw_text(c,"mail.report-limits","Waits, pauses and stops are reported as they are. Game exit, disabled plugin or a completely frozen process stops these in-process reports");
     text(c,"mail.sender","Sender QQ email",NULL,0,label,sizeof(label));set_item_width(c,250);
     c->ui->input_text(c->ui->user,sv(label),c->mail_draft.sender,sizeof(c->mail_draft.sender),0);
     text(c,"mail.code","SMTP authorization code",NULL,0,label,sizeof(label));set_item_width(c,250);
@@ -2420,7 +2798,7 @@ static CabbirdStatusV1 CABBIRD_CALL load(const CabbirdHostApiV1 *h,void **out) {
     CabbirdByteSpanV1 b={(const uint8_t*)schema,sizeof(schema)-1};
     CabbirdStatusV1 r=c->config->register_schema(c->config->user,sv(CONFIG_ID),1,b,&c->schema);
     if(!OK(r)){HeapFree(GetProcessHeap(),0,c);return r;}
-    static const char rt_schema[]="{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"staySeconds\",\"loadSeconds\",\"points\"],\"properties\":{\"staySeconds\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":86400,\"default\":60},\"loadSeconds\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":120,\"default\":3},\"points\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"mapId\",\"x\",\"y\",\"z\"],\"properties\":{\"mapId\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":2147483647},\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},\"z\":{\"type\":\"number\"}}}}}}";
+    static const char rt_schema[]="{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"staySeconds\",\"loadSeconds\",\"points\"],\"properties\":{\"staySeconds\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":86400,\"default\":60},\"loadSeconds\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":120,\"default\":3},\"points\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"mapId\",\"x\",\"y\",\"z\"],\"properties\":{\"mapId\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":2147483647},\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},\"z\":{\"type\":\"number\"}}}},\"routeLibraryVersion\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1},\"selectedRoute\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":31},\"routes\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":32,\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"name\",\"data\"],\"properties\":{\"name\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":95},\"data\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"staySeconds\",\"loadSeconds\",\"points\"],\"properties\":{\"staySeconds\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":86400},\"loadSeconds\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":120},\"points\":{\"type\":\"array\",\"maxItems\":32,\"items\":{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"mapId\",\"x\",\"y\",\"z\"],\"properties\":{\"mapId\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":2147483647},\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},\"z\":{\"type\":\"number\"}}}}}}}}}}}";
     CabbirdByteSpanV1 rb={(const uint8_t*)rt_schema,sizeof(rt_schema)-1};
     r=c->config->register_schema(c->config->user,sv(RT_CONFIG_ID),1,rb,&c->rt_schema);
     if(!OK(r)){c->config->unregister_schema(c->config->user,c->schema);HeapFree(GetProcessHeap(),0,c);return r;}
@@ -2431,7 +2809,7 @@ static CabbirdStatusV1 CABBIRD_CALL load(const CabbirdHostApiV1 *h,void **out) {
         c->config->unregister_schema(c->config->user,c->rt_schema);
         c->config->unregister_schema(c->config->user,c->schema);HeapFree(GetProcessHeap(),0,c);return r;
     }
-    static const char mail_schema[]="{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"enabled\",\"sender\",\"recipient\",\"authCipher\"],\"properties\":{\"enabled\":{\"type\":\"boolean\",\"default\":false},\"notifyOnPause\":{\"type\":\"boolean\",\"default\":false},\"sender\":{\"type\":\"string\",\"maxLength\":127},\"recipient\":{\"type\":\"string\",\"maxLength\":127},\"authCipher\":{\"type\":\"string\",\"maxLength\":2048}}}";
+    static const char mail_schema[]="{\"type\":\"object\",\"additionalProperties\":false,\"required\":[\"enabled\",\"sender\",\"recipient\",\"authCipher\"],\"properties\":{\"enabled\":{\"type\":\"boolean\",\"default\":false},\"notifyOnPause\":{\"type\":\"boolean\",\"default\":false},\"reportEnabled\":{\"type\":\"boolean\",\"default\":false},\"reportMinutes\":{\"type\":\"integer\",\"minimum\":5,\"maximum\":1440,\"default\":30},\"sender\":{\"type\":\"string\",\"maxLength\":127},\"recipient\":{\"type\":\"string\",\"maxLength\":127},\"authCipher\":{\"type\":\"string\",\"maxLength\":2048}}}";
     r=c->config->register_schema(c->config->user,sv(MAIL_CONFIG_ID),1,
         (CabbirdByteSpanV1){(const uint8_t*)mail_schema,sizeof(mail_schema)-1},&c->mail_schema);
     if(!OK(r)) {
@@ -2439,6 +2817,7 @@ static CabbirdStatusV1 CABBIRD_CALL load(const CabbirdHostApiV1 *h,void **out) {
         c->config->unregister_schema(c->config->user,c->rt_schema);
         c->config->unregister_schema(c->config->user,c->schema);HeapFree(GetProcessHeap(),0,c);return r;
     }
+    c->mail.settings.report_minutes=MAIL_REPORT_DEFAULT_MINUTES;
     if(!restore_mail(c)){c->mail.restore_error=1;log_detail(c,"mail","saved settings invalid or not decryptable; mail remains off");}
     c->mail_draft=c->mail.settings;
     if(!restore_daily(c)) {
@@ -2446,7 +2825,10 @@ static CabbirdStatusV1 CABBIRD_CALL load(const CabbirdHostApiV1 *h,void **out) {
         log_detail(c,"daily-restore","invalid saved statistics; original data preserved and daily counting paused");
     }
     c->rt_settings=(RTSettings){.stay_s=60,.load_s=3};
-    if(!restore_roundtrip(c))log_detail(c,"route-settings","invalid saved settings; defaults restored without starting");
+    if(!restore_roundtrip(c)) {
+        c->route_read_error=1;c->rt_settings_revision=c->rt_saved_revision;
+        log_detail(c,"route-settings","invalid saved route library; original file preserved and route edits disabled");
+    }
     sweep_catalog_defaults(&c->catalog);
     c->settings=(Settings){.interval_ms=750,.batch=4,.radius=400,.show_targets=1,.hotkey=VK_F8};
     sweep_select_defaults(c->settings.selected);
@@ -2479,6 +2861,7 @@ static CabbirdStatusV1 CABBIRD_CALL stop(void *raw,uint32_t deadline) {
     clear_tracking(c);
     if(InterlockedExchange(&c->save_pending,0))c->scheduler->cancel(c->scheduler->user,c->save_task);
     InterlockedExchange(&c->export_pending,0);
+    InterlockedExchange(&c->import_pending,0);
     mail_abort(&c->mail_process);c->mail.count=0;c->mail.active=0;
     if(c->mail.revision!=c->mail.saved_revision && !save_mail_now(c))result=status(5,"mail settings flush failed");
     if(c->settings_revision!=c->saved_revision && !save_now(c))result=status(5,"settings flush failed");
@@ -2494,7 +2877,7 @@ static CabbirdStatusV1 CABBIRD_CALL stop(void *raw,uint32_t deadline) {
 static void CABBIRD_CALL unload(void *raw) {if(raw){SecureZeroMemory(raw,sizeof(Context));HeapFree(GetProcessHeap(),0,raw);}}
 CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPluginDescriptorV1 *d) {
     if(!d || d->struct_size<sizeof(*d) || d->api_major!=CABBIRD_PLUGIN_API_V1_MAJOR)return status(1,"invalid plugin descriptor");
-    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.7.2+local.pause-mail.1");
+    d->api_minor=0;d->id=sv("local.butterfly-sweep");d->name=sv("Butterfly Sweep");d->author=sv("Local");d->version=sv("0.8.1+local.report-mail.1");
     d->on_load=load;d->on_start=start;d->on_stop=stop;d->on_unload=unload;d->on_update=update;d->on_draw=draw;
     return status(0,NULL);
 }

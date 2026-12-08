@@ -30,6 +30,9 @@ static int wait_result(MailProcess *job) {
 }
 int main(void) {
     MailSettings settings={.enabled=1,.sender="fixture@qq.com",.code="abcdefghijklmnop"};
+    assert(mail_report_minutes(&settings)==30);
+    uint64_t next_report=0;assert(!mail_report_tick(&next_report,1,30,1000)&&next_report==1801000);
+    assert(mail_report_tick(&next_report,1,30,1801000)&&next_report==3601000);
     assert(mail_valid(&settings,1));
     assert(mail_address("fixture@QQ.com",1)&&mail_address("a@foxmail.com",1)&&mail_address("a@vip.qq.com",1));
     assert(mail_address("a+b@sub.example.com",0)&&!mail_address("a@example.com",1));

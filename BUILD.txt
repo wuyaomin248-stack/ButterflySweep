@@ -1,7 +1,7 @@
-ButterflySweep main source: 0.7.2+local.pause-mail.1 CN official-client edition, AGPL-3.0-only
-Adds an independent abnormal continuous-stop email toggle and finite numeric checks, retaining species selection, bounded recovery and stop guards.
-Existing offline gates plus actual-DLL pause notification and numeric regressions; the existing v0.6.1 release package is unchanged.
+ButterflySweep source: 0.8.1+local.report-mail.1 CN official-client edition, AGPL-3.0-only
+Adds independent scheduled email reports (default off/30 minutes), automatic interval saving and truthful status/progress; keeps up to 32 independent named routes, JSON file import, stopped selection and restart persistence; preserves original routes and existing functionality.
+Existing offline gates plus actual-DLL route-library/import and separate-process disk reload checks; the v0.8.1-report-mail.1 Windows x64 package is built from this source.
 Public SDK: CabbirdAP/Cabbird v1.2.0
 https://github.com/CabbirdAP/Cabbird/tree/v1.2.0
 Windows x64: Python 3.11+, pefile, lupa, MinGW-w64 gcc in PATH
-From the extracted root: python ButterflySweep/build.py
+From the extracted root: enter ButterflySweep, then run python build.py

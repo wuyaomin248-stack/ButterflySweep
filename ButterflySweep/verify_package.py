@@ -49,7 +49,7 @@ def verify(package: Path, source: Path) -> dict:
         if not 310000 <= row['configId'] < 320000:
             raise ValueError('Non-regular table range in the selection catalog')
     manifest = json.loads((package / 'manifest.json').read_text(encoding='utf-8'))
-    if manifest['id'] != 'local.butterfly-sweep' or manifest['entry'] != 'plugin.dll' or manifest['version'] != '0.7.2+local.pause-mail.1':
+    if manifest['id'] != 'local.butterfly-sweep' or manifest['entry'] != 'plugin.dll' or manifest['version'] != '0.8.1+local.report-mail.1':
         raise ValueError('Wrong plugin identity or entry')
     expected = {
         'cabbird.core': 'memory-read', 'cabbird.ui': 'ui', 'cabbird.window': 'ui-window',

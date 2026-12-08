@@ -126,7 +126,8 @@ static unsigned rt_config_writes,registered_schemas,released_schemas;
 static unsigned schema_refs[7];
 static const char *restore_mail_json,*text_edit,*text_value;
 static char saved_mail_json[4096];
-static unsigned mail_writes,pause_mail_queued;static int mail_enabled,mail_pause_enabled,mail_password_masked;
+static unsigned mail_writes,pause_mail_queued;static int mail_enabled,mail_pause_enabled,mail_report_enabled,mail_password_masked;
+static uint32_t last_report_minutes;
 static const char *restore_daily_json;
 static char saved_daily_json[1024];
 static unsigned daily_config_writes;
@@ -136,7 +137,7 @@ static int configured_show,configured_special,last_show,last_special,window_open
 static int runtime_missing,revision_during_read,subscribe_fail,write_fail,overlay_missing;
 static unsigned subscriptions,unsubscriptions,window_releases,config_reads,config_writes;
 static const char *toggle_label,*restore_json;
-static char parsed_json[8192],saved_json[2048],saved_rt_json[8192];
+static char parsed_json[270336],saved_json[2048],saved_rt_json[270336];
 static const char *restore_rt_json,*restore_legacy_json;
 static unsigned legacy_reads,legacy_writes;
 typedef struct JsonSpan {size_t begin,end;int live;} JsonSpan;
@@ -279,7 +280,7 @@ static CabbirdStatusV1 end_(void *u,CabbirdGenerationHandleV1 h){(void)u;(void)h
 static void draw_text(void *u,CabbirdStringViewV1 s){(void)u;size_t n=strlen(rendered);if(n+s.size+2<sizeof(rendered)){memcpy(rendered+n,s.data,s.size);rendered[n+s.size]='\n';rendered[n+s.size+1]=0;}}
 static int button_(void *u,CabbirdStringViewV1 s,float w,float h,int enabled){(void)u;(void)w;(void)h;if(enabled&&click_label&&eq(s,click_label)){click_label=NULL;return 1;}return 0;}
 static int checkbox_(void *u,CabbirdStringViewV1 s,int *v){
- (void)u;if(eq(s,"Show targets"))last_show=*v;else if(eq(s,"Only special targets"))last_special=*v;else if(eq(s,"Enable special-target email"))mail_enabled=*v;else if(eq(s,"Email on abnormal continuous stop"))mail_pause_enabled=*v;else assert(eq(s,"Show selected only") || (s.size<256 && strstr(s.data,"##pet-")));
+ (void)u;if(eq(s,"Show targets"))last_show=*v;else if(eq(s,"Only special targets"))last_special=*v;else if(eq(s,"Enable special-target email"))mail_enabled=*v;else if(eq(s,"Email on abnormal continuous stop"))mail_pause_enabled=*v;else if(eq(s,"Send scheduled running reports"))mail_report_enabled=*v;else assert(eq(s,"Show selected only") || (s.size<256 && strstr(s.data,"##pet-")));
  if(toggle_label&&eq(s,toggle_label)){*v=!*v;toggle_label=NULL;return 1;}return 0;
 }
 static int text_input(void *u,CabbirdStringViewV1 label,char *value,size_t cap,uint32_t flags){
@@ -293,7 +294,8 @@ static int uint_input(void *u,CabbirdStringViewV1 s,uint32_t *v,uint32_t step,ui
  if(input_edit&&eq(s,input_edit)){*v=input_value;input_edit=NULL;return 1;}
  if(eq(s,"Scan interval (ms)"))last_interval=*v;else if(eq(s,"Native calls per scan"))last_batch=*v;
  else if(eq(s,"Stay at each point (s)"))last_rt_stay=*v;
- else if(eq(s,"Load at each point (s)"))last_rt_load=*v;else assert(0);
+ else if(eq(s,"Load at each point (s)"))last_rt_load=*v;
+  else if(eq(s,"Report interval (minutes)"))last_report_minutes=*v;else assert(0);
  return 0;
 }
 static int slider(void *u,CabbirdStringViewV1 s,float *v,float lo,float hi){(void)u;(void)s;assert(lo==1&&hi==400);last_radius=*v;return 0;}
@@ -429,9 +431,15 @@ static CabbirdStatusV1 array_item(void *u,CabbirdGenerationHandleV1 root,size_t 
 static CabbirdStatusV1 json_string(void *u,CabbirdGenerationHandleV1 h,char *out,size_t *size){
  (void)u;JsonSpan span=json_span(h);size_t n=span.end-span.begin;
  if(n<2||parsed_json[span.begin]!='"'||parsed_json[span.end-1]!='"')return S(1);
- n-=2;if(memchr(parsed_json+span.begin+1,'\\',n))return S(1);
- if(*size<n+1){*size=n+1;return S(4);}
- memcpy(out,parsed_json+span.begin+1,n);out[n]=0;*size=n+1;return S(0);
+ n-=2;size_t used=0,capacity=*size;
+ for(size_t i=0;i<n;++i){
+  char ch=parsed_json[span.begin+1+i];
+  if(ch=='\\'){if(++i>=n)return S(1);ch=parsed_json[span.begin+1+i];if(!strchr("\"\\/",ch))return S(1);}
+  if(used+1<capacity)out[used]=ch;
+  ++used;
+ }
+ *size=used+1;if(capacity<*size)return S(4);
+ out[used]=0;return S(0);
 }
 static CabbirdStatusV1 schedule(void *u,uint32_t delay,CabbirdTaskCallbackV1 cb,void *arg,CabbirdGenerationHandleV1 *h){
  (void)u;assert(!in_render&&delay==100);pending_save=cb;pending_save_user=arg;h->id=3;return S(0);
@@ -491,7 +499,7 @@ static CabbirdStatusV1 query(void *u,CabbirdStringViewV1 id,uint32_t ver,const v
 }
 static CabbirdHostApiV1 host={.struct_size=sizeof(host),.api_major=1,.api_minor=0,.query_service=query};
 static void init(void){
- restore_mail_json=text_edit=text_value=NULL;saved_mail_json[0]=0;mail_writes=pause_mail_queued=0;mail_enabled=mail_pause_enabled=mail_password_masked=0;
+ restore_mail_json=text_edit=text_value=NULL;saved_mail_json[0]=0;mail_writes=pause_mail_queued=0;mail_enabled=mail_pause_enabled=mail_report_enabled=mail_password_masked=0;last_report_minutes=0;
  permitted_extra_config=0;assert(!root_count);lua_calls=0;lua_unready=lua_malformed=0;
  lua_k=(K){"Lens.Framework.Managers","LuaManager",NULL,NULL,0,lua_methods,N(lua_methods)};
  array_k=(K){"System","Array",NULL,NULL,0,array_methods,N(array_methods)};
@@ -739,7 +747,7 @@ int wmain(int argc,wchar_t **argv){
  assert(argc==2);HMODULE dll=LoadLibraryW(argv[1]);assert(dll);
  CabbirdPluginEntryV1Fn entry=(CabbirdPluginEntryV1Fn)(void*)GetProcAddress(dll,"CabbirdPluginEntryV1");assert(entry);
  plugin.struct_size=sizeof(plugin);plugin.api_major=1;assert(entry(&plugin).code==0);
- assert(eq(plugin.id,"local.butterfly-sweep")&&eq(plugin.version,"0.7.2+local.pause-mail.1"));
+ assert(eq(plugin.id,"local.butterfly-sweep")&&eq(plugin.version,"0.8.1+local.report-mail.1"));
  roundtrip_abi_scenarios();
  CabbirdPluginDescriptorV1 bad={0};bad.api_major=1;assert(entry(&bad).code==1);
  init();missing=1;void *ctx=(void*)1;assert(plugin.on_load(&host,&ctx).code==2&&ctx==NULL);

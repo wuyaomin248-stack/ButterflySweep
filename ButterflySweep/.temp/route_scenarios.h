@@ -18,7 +18,8 @@ static void route_depart_first(void *ctx){
  route_delay(ctx);assert(teleport_submissions==1&&submitted_requests[0].position[0]==10);
 }
 static void route_edit(void *ctx,const char *label){press(ctx,label,1);plugin.on_update(ctx,0.016);draw_(ctx);}
-static size_t point_count(const char *json){size_t n=0;for(const char *p=json;(p=strstr(p,"\"mapId\""));++p)++n;return n;}
+/* Count the active route only; named routes are asserted separately by test_route_library. */
+static size_t point_count(const char *json){const char *p=strstr(json,"\"points\":[");if(!p)return 0;const char *end=strchr(p,']');size_t n=0;for(;(p=strstr(p,"\"mapId\"")) && (!end || p<end);++p)++n;return n;}
 static void roundtrip_abi_scenarios(void){
  void *ctx=NULL;char saved[8192];
  /* Persist only the route schema; keep the old data and original sweep/hotkey settings. */

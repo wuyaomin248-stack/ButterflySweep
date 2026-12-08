@@ -51,6 +51,8 @@ int main(void) {
     c->fields[F_RT_SERVICE]=(Field*)(uintptr_t)1;c->fields[F_RT_MAP]=(Field*)(uintptr_t)2;
     c->fields[F_RT_LOCAL]=(Field*)(uintptr_t)3;c->fields[F_RT_MAP_ID]=(Field*)(uintptr_t)4;
     c->rt_settings=(RTSettings){.stay_s=60,.load_s=3,.count=2,.points={{77,{0,0,0}},{77,{10,0,0}}}};
+    /* Match the route-library invariant established by production on_load. */
+    c->routes.count=1;strcpy(c->routes.slots[0].name,"Original route");c->routes.slots[0].settings=c->rt_settings;
     RTSettings trip=c->rt_settings;trip.stay_s=90;
     AcquireSRWLockShared(&c->lock);roundtrip_settings_changed(c,trip);ReleaseSRWLockShared(&c->lock);
     /* Real Game add runs before Render retries the timer-only edit. */

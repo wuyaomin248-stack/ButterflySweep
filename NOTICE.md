@@ -1,6 +1,6 @@
 # 来源与许可
 
-ButterflySweep 通过 Cabbird 的公开 C ABI 实现，采用 [AGPL-3.0-only](LICENSE)。当前源码版本为 `0.7.1+local.lua-pet.1`，正式安装包仍为0.6.1；“官服版”仅指国服官方客户端适配目标，不代表官方授权。
+ButterflySweep 通过 Cabbird 的公开 C ABI 实现，采用 [AGPL-3.0-only](LICENSE)。当前源码版本为 `0.8.1+local.report-mail.1`，当前安装包为 `0.8.1-report-mail.1`；“官服版”仅指国服官方客户端适配目标，不代表官方授权。
 
 `Cabbird-1.2.0/include/cabbird/sdk/` 包含 28 份 Cabbird v1.2.0 公开 SDK 头文件，保留其原始内容。来源：
 

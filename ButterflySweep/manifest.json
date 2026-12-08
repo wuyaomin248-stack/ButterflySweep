@@ -2,10 +2,10 @@
   "schemaVersion": 2,
   "id": "local.butterfly-sweep",
   "name": "Butterfly Sweep",
-  "description": "Search and select wild creature species, track protected individuals and clear selected ordinary targets along up to 32 route points",
+  "description": "Named route library, selected ordinary targets, special protection and independent scheduled status emails",
   "author": "Local",
   "license": "AGPL-3.0-only",
-  "version": "0.7.2+local.pause-mail.1",
+  "version": "0.8.1+local.report-mail.1",
   "entry": "plugin.dll",
   "api": {
     "major": 1,
