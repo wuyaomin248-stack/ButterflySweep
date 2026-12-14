@@ -7,7 +7,7 @@
 
 自选普通目标清理、多点巡回、特殊目标保护，支持可选QQ邮箱提醒。
 
-**国服官方客户端 · Windows x64 · Cabbird 1.2.1 · 第三方非官方插件**
+**国服官方客户端 · Windows x64 · Cabbird 1.5.1 · 第三方非官方插件**
 
 [历史安装包](https://github.com/wuyaomin248-stack/ButterflySweep/releases/download/v0.8.1-report-mail.1/ButterflySweep-0.8.1-report-mail.1-windows-x64.zip) · [使用教程](docs/QUICKSTART.zh-CN.md) · [路线下载](routes/README.md) · [功能与构建](ButterflySweep/README.md)
 

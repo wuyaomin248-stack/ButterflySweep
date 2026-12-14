@@ -15,14 +15,14 @@ ROOT = Path(__file__).resolve().parent
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument('--sdk', type=Path, default=ROOT.parent / 'Cabbird-1.2.0' / 'include')
+    parser.add_argument('--sdk', type=Path, default=ROOT.parent / 'Cabbird-1.5.1' / 'include')
     parser.add_argument('--deploy', type=Path, help='Copy the verified package to this new plugin directory')
     args = parser.parse_args()
     compiler = shutil.which('gcc')
     if not compiler:
         raise SystemExit('gcc is required; use the installed MinGW toolchain')
     if not (args.sdk / 'cabbird/sdk/cabbird_sdk.h').is_file():
-        raise SystemExit('Pass --sdk with the Cabbird 1.2.0 public include directory')
+        raise SystemExit('Pass --sdk with the Cabbird 1.5.1 public include directory')
     targets = json.loads((ROOT / 'targets.json').read_text(encoding='utf-8'))['availableTargets']
     if len(targets) > 256 or len({t['configId'] for t in targets}) != len(targets):
         raise SystemExit('Target catalog exceeds capacity or contains duplicate IDs')
